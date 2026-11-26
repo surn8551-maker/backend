@@ -1,0 +1,51 @@
+{
+  "name": "lfc-backend",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Authoritative NestJS API: orders, billing, menu, staff, attendance, payroll",
+  "scripts": {
+    "start:dev": "node scripts/start-dev.mjs",
+    "dev": "node scripts/start-dev.mjs",
+    "logs": "node scripts/view-logs.mjs",
+    "build": "nest build",
+    "start": "node dist/main.js",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run",
+    "db:migrate": "prisma migrate dev",
+    "db:deploy": "prisma migrate deploy",
+    "db:seed": "prisma db seed",
+    "db:studio": "prisma studio",
+    "postinstall": "prisma generate",
+    "dummy:add": "tsx prisma/dummy-data.ts add",
+    "dummy:remove": "tsx prisma/dummy-data.ts remove"
+  },
+  "prisma": {
+    "seed": "tsx prisma/seed.ts"
+  },
+  "dependencies": {
+    "@nestjs/common": "^11.1.0",
+    "@nestjs/core": "^11.1.0",
+    "@nestjs/jwt": "^11.0.0",
+    "@nestjs/platform-express": "^11.1.0",
+    "@nestjs/throttler": "^6.4.0",
+    "@prisma/client": "~6.19.0",
+    "cloudinary": "^2.11.0",
+    "cookie-parser": "^1.4.7",
+    "reflect-metadata": "^0.2.2",
+    "rxjs": "^7.8.2",
+    "zod": "^4.1.0"
+  },
+  "devDependencies": {
+    "@nestjs/cli": "^11.0.10",
+    "@nestjs/schematics": "^11.0.0",
+    "@nestjs/testing": "^11.1.0",
+    "@types/cookie-parser": "^1.4.9",
+    "@types/express": "^5.0.3",
+    "@types/multer": "^2.3.0",
+    "@types/node": "^22.18.0",
+    "prisma": "~6.19.0",
+    "tsx": "^4.20.0",
+    "typescript": "~5.9.3",
+    "vitest": "^3.2.4"
+  }
+}

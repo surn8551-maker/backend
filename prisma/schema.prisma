@@ -1,0 +1,681 @@
+// Lakhan Food Corner — authoritative data model.
+// Money: integer paise. GST rate: basis points (500 = 5%). Business dates: 'YYYY-MM-DD' in Asia/Kolkata.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum OrderType {
+  DINE_IN
+  TAKEAWAY
+}
+
+enum BillType {
+  GST
+  NON_GST
+}
+
+/// Orders go to the kitchen immediately; payment is tracked separately in PaymentStatus.
+enum OrderStatus {
+  PLACED
+  PREPARING
+  READY
+  COMPLETED
+  CANCELLED
+}
+
+enum PaymentStatus {
+  UNPAID
+  PAID
+  /// Money returned by the admin because the service was not provided.
+  REFUNDED
+}
+
+enum PaymentMethod {
+  CASH
+  UPI
+  CARD
+  ONLINE
+}
+
+enum Role {
+  OWNER
+  MANAGER
+  CASHIER
+  CHEF
+  STAFF
+}
+
+enum OfferType {
+  PERCENT
+  FLAT
+}
+
+enum AttendanceStatus {
+  PRESENT
+  HALF_DAY
+  ABSENT
+  CASUAL_LEAVE
+  SICK_LEAVE
+  COMP_OFF
+  UNPAID_LEAVE
+  WEEK_OFF
+  HOLIDAY
+}
+
+enum AttendanceSource {
+  SELF
+  ADMIN
+  LEAVE
+}
+
+enum LeaveType {
+  CASUAL_LEAVE
+  SICK_LEAVE
+  COMP_OFF
+  UNPAID_LEAVE
+}
+
+enum LeaveStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  CANCELLED
+}
+
+enum SalaryType {
+  MONTHLY
+  DAILY
+}
+
+enum SalaryBasis {
+  CALENDAR_DAYS
+  FIXED_DAYS
+}
+
+enum PayrollRunStatus {
+  DRAFT
+  LOCKED
+}
+
+/// Single row (id = 1).
+model Settings {
+  id              Int      @id @default(1)
+  shopName        String
+  address         String   @default("")
+  phone           String   @default("")
+  gstin           String?
+  fssaiNo         String?
+  gstEnabled      Boolean  @default(true)
+  gstRateBp       Int      @default(500)
+  allowNonGstBill Boolean  @default(true)
+  sacCode         String   @default("996331")
+  /// Extra note printed at the bottom of every bill.
+  billFooter      String   @default("")
+  updatedAt       DateTime @updatedAt
+  updatedById     String?
+}
+
+/// A shop location. Exactly one branch is main; it uses the address/phone in Settings and the base menu prices.
+/// Branches are deactivated, never deleted, so their bills and reports stay intact.
+model Branch {
+  id         String           @id @default(cuid())
+  /// Exactly 3 letters/digits; prefixes bill numbers and identifies the branch QR. Never changes.
+  code       String           @unique
+  name       String
+  address    String           @default("")
+  phone      String           @default("")
+  gstin      String?
+  fssaiNo    String?
+  gstEnabled Boolean          @default(true)
+  isMain     Boolean          @default(false)
+  active     Boolean          @default(true)
+  createdAt  DateTime         @default(now())
+  updatedAt  DateTime         @updatedAt
+  orders     Order[]
+  invoices   Invoice[]
+  counters   InvoiceCounter[]
+  employees  Employee[]
+  offers        Offer[]
+  coupons       Coupon[]
+  items         BranchMenuItem[]
+  staffBranches EmployeeBranch[]
+}
+
+/// Per-branch price and availability. No row = main price, available. Not used for the main branch.
+model BranchMenuItem {
+  branchId   String
+  branch     Branch   @relation(fields: [branchId], references: [id])
+  menuItemId String
+  menuItem   MenuItem @relation(fields: [menuItemId], references: [id])
+  /// null = same as the main price.
+  pricePaise Int?
+  available  Boolean  @default(true)
+  updatedAt  DateTime @updatedAt
+
+  @@id([branchId, menuItemId])
+}
+
+/// Code typed by the customer at checkout.
+model Coupon {
+  id               String    @id @default(cuid())
+  code             String    @unique
+  type             OfferType
+  /// PERCENT: 1–90. FLAT: paise off the order.
+  value            Int
+  maxDiscountPaise Int?
+  minOrderPaise    Int       @default(0)
+  /// Dishes / categories it discounts. Both empty = the whole order.
+  itemIds          String[]  @default([])
+  categoryIds      String[]  @default([])
+  /// null = every branch.
+  branchId         String?
+  branch           Branch?   @relation(fields: [branchId], references: [id])
+  startsAt         DateTime?
+  endsAt           DateTime?
+  usageLimit       Int?
+  perCustomerLimit Int?
+  active           Boolean   @default(true)
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+  orders           Order[]
+}
+
+model DiningTable {
+  id        String   @id @default(cuid())
+  label     String   @unique
+  /// Random, unguessable token encoded in the table QR code. Regenerate to revoke a printed QR.
+  token     String   @unique
+  active    Boolean  @default(true)
+  createdAt DateTime @default(now())
+  orders    Order[]
+}
+
+model Category {
+  id        String     @id @default(cuid())
+  /// Unique among non-deleted categories (enforced in MenuService).
+  name      String
+  sortOrder Int        @default(0)
+  active    Boolean    @default(true)
+  deletedAt DateTime?
+  createdAt DateTime   @default(now())
+  updatedAt DateTime   @updatedAt
+  items     MenuItem[]
+  offers    Offer[]
+}
+
+model MenuItem {
+  id          String      @id @default(cuid())
+  categoryId  String
+  category    Category    @relation(fields: [categoryId], references: [id])
+  name        String
+  description String?
+  pricePaise  Int
+  isVeg       Boolean     @default(true)
+  available   Boolean     @default(true)
+  imageUrl    String?
+  sortOrder   Int         @default(0)
+  /// Soft delete keeps historic order lines intact.
+  deletedAt   DateTime?
+  createdAt   DateTime    @default(now())
+  updatedAt   DateTime    @updatedAt
+  offers      Offer[]
+  orderItems  OrderItem[]
+  branchItems BranchMenuItem[]
+
+  @@index([categoryId, deletedAt])
+}
+
+model Offer {
+  id         String     @id @default(cuid())
+  name       String
+  type       OfferType
+  value      Int
+  itemId     String?
+  item       MenuItem?  @relation(fields: [itemId], references: [id])
+  categoryId String?
+  category   Category?  @relation(fields: [categoryId], references: [id])
+  /// null = every branch.
+  branchId   String?
+  branch     Branch?    @relation(fields: [branchId], references: [id])
+  startsAt   DateTime?
+  endsAt     DateTime?
+  active     Boolean    @default(true)
+  createdAt  DateTime   @default(now())
+  updatedAt  DateTime   @updatedAt
+}
+
+model Customer {
+  id         String   @id @default(cuid())
+  phone      String   @unique
+  name       String?
+  gstin      String?
+  /// When the customer accepted the privacy notice (DPDP consent).
+  consentAt  DateTime
+  /// Separate opt-in for WhatsApp marketing (never assumed). Opt-out wins over opt-in.
+  marketingOptIn      Boolean   @default(false)
+  marketingOptInAt    DateTime?
+  marketingOptOutAt   DateTime?
+  /// Where the latest consent change came from: OTP_FORM, ACCOUNT, WHATSAPP_STOP, ADMIN.
+  marketingSource     String?
+  createdAt  DateTime @default(now())
+  lastSeenAt DateTime @default(now())
+  updatedAt  DateTime @default(now()) @updatedAt
+  orders     Order[]
+  campaignRecipients CampaignRecipient[]
+
+  @@index([marketingOptIn])
+}
+
+model OtpChallenge {
+  id         String    @id @default(cuid())
+  phone      String
+  codeHash   String
+  expiresAt  DateTime
+  attempts   Int       @default(0)
+  consumedAt DateTime?
+  ip         String?
+  createdAt  DateTime  @default(now())
+
+  @@index([phone, createdAt])
+  @@index([ip, createdAt])
+}
+
+model Order {
+  id             String         @id @default(cuid())
+  orderNo        Int            @default(autoincrement()) @unique
+  /// Client-generated key so a retried "Place order" never creates a duplicate.
+  idempotencyKey String         @unique
+  customerId     String
+  customer       Customer       @relation(fields: [customerId], references: [id])
+  branchId       String
+  branch         Branch         @relation(fields: [branchId], references: [id])
+  tableId        String?
+  table          DiningTable?   @relation(fields: [tableId], references: [id])
+  type           OrderType
+  status         OrderStatus    @default(PLACED)
+  paymentStatus  PaymentStatus  @default(UNPAID)
+  billType       BillType
+  customerName   String?
+  customerGstin  String?
+  note           String?
+  subtotalPaise  Int
+  /// Offers + coupon.
+  discountPaise  Int
+  couponId       String?
+  coupon         Coupon?        @relation(fields: [couponId], references: [id], onDelete: SetNull)
+  /// Snapshot, kept even if the coupon is deleted.
+  couponCode     String?
+  couponDiscountPaise Int       @default(0)
+  taxablePaise   Int
+  gstRateBp      Int
+  cgstPaise      Int
+  sgstPaise      Int
+  totalPaise     Int
+  /// Unguessable token for the shareable bill link.
+  billToken      String         @unique
+  cancelReason   String?
+  createdAt      DateTime       @default(now())
+  paidAt         DateTime?
+  refundedAt     DateTime?
+  refundedById   String?
+  /// Set when the shop's printer device claims the order for auto-printing (prints once).
+  printedAt      DateTime?
+  preparingAt    DateTime?
+  readyAt        DateTime?
+  completedAt    DateTime?
+  cancelledAt    DateTime?
+  items          OrderItem[]
+  payments       Payment[]
+  invoice        Invoice?
+  events         OrderEvent[]
+
+  @@index([status, createdAt])
+  @@index([paymentStatus, createdAt])
+  @@index([customerId, createdAt])
+  @@index([createdAt])
+  @@index([branchId, paidAt])
+  @@index([couponId])
+}
+
+model OrderItem {
+  id             String   @id @default(cuid())
+  orderId        String
+  order          Order    @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  menuItemId     String
+  menuItem       MenuItem @relation(fields: [menuItemId], references: [id])
+  /// Snapshot at order time.
+  name           String
+  unitPricePaise Int
+  qty            Int
+  discountPaise  Int
+  offerId        String?
+  /// After offers, before any coupon.
+  lineTotalPaise Int
+  /// This line's share of an item-level coupon (0 for whole-order coupons).
+  couponDiscountPaise Int @default(0)
+}
+
+model OrderEvent {
+  id        String       @id @default(cuid())
+  orderId   String
+  order     Order        @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  from      OrderStatus?
+  to        OrderStatus
+  actorId   String?
+  note      String?
+  createdAt DateTime     @default(now())
+
+  @@index([orderId])
+}
+
+model Payment {
+  id          String        @id @default(cuid())
+  orderId     String
+  order       Order         @relation(fields: [orderId], references: [id])
+  provider    String
+  /// Provider transaction id; unique per provider so replayed webhooks are ignored.
+  providerRef String
+  method      PaymentMethod
+  amountPaise Int
+  recordedBy  String?
+  createdAt   DateTime      @default(now())
+
+  @@unique([provider, providerRef])
+}
+
+/// Gap-free sequence per bill series and financial year.
+model InvoiceCounter {
+  branchId String
+  branch   Branch   @relation(fields: [branchId], references: [id])
+  billType BillType
+  fy       String
+  next     Int      @default(1)
+
+  @@id([branchId, billType, fy])
+}
+
+model Invoice {
+  id       String   @id @default(cuid())
+  orderId  String   @unique
+  order    Order    @relation(fields: [orderId], references: [id])
+  branchId String
+  branch   Branch   @relation(fields: [branchId], references: [id])
+  billType BillType
+  fy       String
+  seq      Int
+  number   String   @unique
+  issuedAt DateTime @default(now())
+
+  @@unique([branchId, billType, fy, seq])
+}
+
+model Employee {
+  id                 String           @id @default(cuid())
+  name               String
+  phone              String           @default("")
+  designation        String           @default("")
+  role               Role             @default(STAFF)
+  /// Primary assigned branch (kept synced with EmployeeBranch for single-branch compatibility). Owner: null = all branches.
+  branchId           String?
+  branch             Branch?          @relation(fields: [branchId], references: [id])
+  branches           EmployeeBranch[]
+  salaryType         SalaryType       @default(MONTHLY)
+  monthlySalaryPaise Int              @default(0)
+  dailyRatePaise     Int              @default(0)
+  joinDate           String
+  exitDate           String?
+  active             Boolean          @default(true)
+  username           String?          @unique
+  email              String?          @unique
+  passwordHash       String?
+  /// Bumped on password change / deactivation to invalidate existing sessions.
+  sessionVersion     Int              @default(0)
+  createdAt          DateTime         @default(now())
+  updatedAt          DateTime         @updatedAt
+  attendance         Attendance[]
+  leaveRequests      LeaveRequest[]
+  compOffs           CompOffCredit[]
+  payslips           Payslip[]
+}
+
+/// Multi-branch assignment for staff (Owner accesses all branches without rows here).
+model EmployeeBranch {
+  employeeId String
+  employee   Employee @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+  branchId   String
+  branch     Branch   @relation(fields: [branchId], references: [id], onDelete: Cascade)
+
+  @@id([employeeId, branchId])
+  @@index([branchId])
+}
+
+model Attendance {
+  id          String           @id @default(cuid())
+  employeeId  String
+  employee    Employee         @relation(fields: [employeeId], references: [id])
+  date        String
+  status      AttendanceStatus
+  checkInAt   DateTime?
+  checkOutAt  DateTime?
+  note        String?
+  source      AttendanceSource @default(SELF)
+  updatedById String?
+  createdAt   DateTime         @default(now())
+  updatedAt   DateTime         @updatedAt
+
+  @@unique([employeeId, date])
+  @@index([date])
+}
+
+model LeaveRequest {
+  id           String      @id @default(cuid())
+  employeeId   String
+  employee     Employee    @relation(fields: [employeeId], references: [id])
+  type         LeaveType
+  fromDate     String
+  toDate       String
+  reason       String      @default("")
+  status       LeaveStatus @default(PENDING)
+  decidedById  String?
+  decidedAt    DateTime?
+  decisionNote String?
+  createdAt    DateTime    @default(now())
+
+  @@index([employeeId, fromDate])
+  @@index([status])
+}
+
+model CompOffCredit {
+  id         String   @id @default(cuid())
+  employeeId String
+  employee   Employee @relation(fields: [employeeId], references: [id])
+  /// Day worked (week-off/holiday) that earned this credit.
+  earnedDate String
+  expiresOn  String
+  /// Date the credit was spent (via an approved COMP_OFF leave).
+  usedOn     String?
+  leaveId    String?
+  note       String   @default("")
+  grantedBy  String?
+  createdAt  DateTime @default(now())
+
+  @@unique([employeeId, earnedDate])
+}
+
+model Holiday {
+  id   String @id @default(cuid())
+  date String @unique
+  name String
+}
+
+/// Single row (id = 1). Admin-editable payroll rules.
+model PayrollPolicy {
+  id                      Int         @id @default(1)
+  salaryBasis             SalaryBasis @default(CALENDAR_DAYS)
+  fixedDaysPerMonth       Int         @default(26)
+  halfDayPercent          Int         @default(50)
+  paidCasualLeavePerMonth Int         @default(1)
+  paidSickLeavePerMonth   Int         @default(1)
+  weeklyOffDays           Int[]       @default([])
+  paidHolidays            Boolean     @default(true)
+  unmarkedWorkingDay      String      @default("ABSENT")
+  compOffValidityDays     Int         @default(60)
+  updatedAt               DateTime    @updatedAt
+  updatedById             String?
+}
+
+model PayrollRun {
+  id        String           @id @default(cuid())
+  month     String           @unique
+  status    PayrollRunStatus @default(DRAFT)
+  /// Policy snapshot used for the latest calculation.
+  policy    Json
+  createdAt DateTime         @default(now())
+  updatedAt DateTime         @updatedAt
+  lockedAt  DateTime?
+  lockedBy  String?
+  payslips  Payslip[]
+}
+
+model Payslip {
+  id               String              @id @default(cuid())
+  runId            String
+  run              PayrollRun          @relation(fields: [runId], references: [id], onDelete: Cascade)
+  employeeId       String
+  employee         Employee            @relation(fields: [employeeId], references: [id])
+  payableUnits     Int
+  grossPaise       Int
+  adjustmentsPaise Int                 @default(0)
+  netPaise         Int
+  breakdown        Json
+  adjustments      PayslipAdjustment[]
+
+  @@unique([runId, employeeId])
+}
+
+model PayslipAdjustment {
+  id          String   @id @default(cuid())
+  payslipId   String
+  payslip     Payslip  @relation(fields: [payslipId], references: [id], onDelete: Cascade)
+  label       String
+  amountPaise Int
+  createdBy   String?
+  createdAt   DateTime @default(now())
+}
+
+/// Append-only log of sensitive admin actions.
+model AuditLog {
+  id         String   @id @default(cuid())
+  actorId    String?
+  action     String
+  entity     String
+  entityId   String?
+  data       Json?
+  createdAt  DateTime @default(now())
+
+  @@index([entity, entityId])
+  @@index([createdAt])
+}
+
+enum MessagingProvider {
+  NONE
+  INHOUSE
+  META_CLOUD
+}
+
+enum CampaignStatus {
+  DRAFT
+  SCHEDULED
+  SENDING
+  PAUSED
+  COMPLETED
+  CANCELLED
+}
+
+enum RecipientStatus {
+  PENDING
+  SENT
+  DELIVERED
+  READ
+  FAILED
+  SKIPPED
+}
+
+/// Single row (id = 1). Secrets are AES-256-GCM encrypted with DATA_ENCRYPTION_KEY.
+model WhatsAppConnection {
+  id                  Int               @id @default(1)
+  provider            MessagingProvider @default(NONE)
+  baseUrl             String            @default("")
+  profileId           String            @default("")
+  apiKeyEnc           String?
+  metaPhoneNumberId   String            @default("")
+  metaWabaId          String            @default("")
+  metaApiVersion      String            @default("v23.0")
+  metaAccessTokenEnc  String?
+  sendRatePerSecond   Int               @default(10)
+  sendWindowStartHour Int               @default(9)
+  sendWindowEndHour   Int               @default(21)
+  lastTestAt          DateTime?
+  lastTestOk          Boolean?
+  lastTestMessage     String?
+  updatedAt           DateTime          @updatedAt
+  updatedById         String?
+}
+
+model Campaign {
+  id               String              @id @default(cuid())
+  name             String
+  status           CampaignStatus      @default(DRAFT)
+  /// Audience filter (AudienceFilter); recipients are materialised when sending starts.
+  audience         Json
+  templateName     String
+  templateLanguage String              @default("en")
+  /// [{ source: NAME|SHOP_NAME|STATIC, value }]
+  variables        Json
+  headerImageUrl   String?
+  scheduledAt      DateTime?
+  startedAt        DateTime?
+  completedAt      DateTime?
+  lastError        String?
+  createdById      String?
+  createdAt        DateTime            @default(now())
+  updatedAt        DateTime            @updatedAt
+  recipients       CampaignRecipient[]
+
+  @@index([status, scheduledAt])
+}
+
+model CampaignRecipient {
+  id                String          @id @default(cuid())
+  campaignId        String
+  campaign          Campaign        @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+  customerId        String
+  customer          Customer        @relation(fields: [customerId], references: [id])
+  phone             String
+  status            RecipientStatus @default(PENDING)
+  providerMessageId String?         @unique
+  error             String?
+  sentAt            DateTime?
+  updatedAt         DateTime        @updatedAt
+
+  @@unique([campaignId, customerId])
+  @@index([campaignId, status])
+}
+
+/// Keys for external tools calling /api/integrations/v1. Only a SHA-256 hash is stored.
+model IntegrationApiKey {
+  id          String    @id @default(cuid())
+  name        String
+  prefix      String
+  keyHash     String    @unique
+  createdById String?
+  createdAt   DateTime  @default(now())
+  lastUsedAt  DateTime?
+  revokedAt   DateTime?
+}

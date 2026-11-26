@@ -1,0 +1,102 @@
+import path from 'path';
+import { z } from 'zod';
+
+// Load .env when present (Node >= 21.7). Real environments set variables directly.
+try {
+  process.loadEnvFile?.();
+} catch {
+  try {
+    process.loadEnvFile?.(path.resolve(__dirname, '..', '.env'));
+  } catch {
+    try {
+      process.loadEnvFile?.(path.resolve(process.cwd(), 'backend', '.env'));
+    } catch {
+      /* no .env file — rely on the environment */
+    }
+  }
+}
+
+/** Example key from .env.example — rejected in production. */
+const DEV_ENCRYPTION_KEY = 'ZGV2LW9ubHktZXhhbXBsZS1rZXktZG8tbm90LXVzZSE=';
+
+const bool = z
+  .enum(['true', 'false'])
+  .default('false')
+  .transform((v) => v === 'true');
+
+function isHttpUrl(rawUrl: string): boolean {
+  try {
+    const p = new URL(rawUrl).protocol;
+    return p === 'http:' || p === 'https:';
+  } catch {
+    return false;
+  }
+}
+
+function isLocalOrigin(rawUrl: string): boolean {
+  try {
+    const host = new URL(rawUrl).hostname.toLowerCase();
+    return host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '[::1]' || host === '0.0.0.0';
+  } catch {
+    return true;
+  }
+}
+
+const originUrl = z.string().url().refine(isHttpUrl, 'must use http:// or https://');
+
+const schema = z
+  .object({
+    NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
+    PORT: z.coerce.number().int().default(4000),
+    DATABASE_URL: z.string().min(1),
+    JWT_CUSTOMER_SECRET: z.string().min(32),
+    JWT_STAFF_SECRET: z.string().min(32),
+    WEB_ORIGIN: originUrl.default('http://localhost:3000'),
+    CUSTOMER_ORIGIN: originUrl.default('http://localhost:3001'),
+    COOKIE_SECURE: bool,
+    WHATSAPP_PROVIDER: z.enum(['console']).default('console'),
+    OTP_DEV_ECHO: bool,
+    PAYMENT_PROVIDER: z.enum(['counter', 'mock']).default('counter'),
+    /** Where uploaded menu photos are stored locally when Cloudinary is not configured. */
+    UPLOAD_DIR: z.string().default('uploads'),
+    /** Optional Cloudinary credentials for menu-image uploads; all three must be set together. */
+    CLOUDINARY_CLOUD_NAME: z.string().trim().min(1).optional(),
+    CLOUDINARY_API_KEY: z.string().trim().min(1).optional(),
+    CLOUDINARY_API_SECRET: z.string().trim().min(1).optional(),
+    CLOUDINARY_FOLDER: z.string().trim().min(1).default('lakhan-food-corner/menu'),
+    /** 32 random bytes, base64 — encrypts WhatsApp API keys/tokens stored in the database. */
+    DATA_ENCRYPTION_KEY: z
+      .string()
+      .refine((v) => Buffer.from(v, 'base64').length === 32, 'must be 32 bytes, base64 encoded (openssl rand -base64 32)'),
+  })
+  .superRefine((c, ctx) => {
+    const cldSet = [c.CLOUDINARY_CLOUD_NAME, c.CLOUDINARY_API_KEY, c.CLOUDINARY_API_SECRET].filter(Boolean).length;
+    if (cldSet > 0 && cldSet < 3) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['CLOUDINARY_CLOUD_NAME'],
+        message: 'CLOUDINARY_CLOUD_NAME, CLOUDINARY_API_KEY and CLOUDINARY_API_SECRET must all be set together',
+      });
+    }
+    if (c.NODE_ENV !== 'production') return;
+    if (isLocalOrigin(c.WEB_ORIGIN)) ctx.addIssue({ code: 'custom', path: ['WEB_ORIGIN'], message: 'must be set to the production admin URL (not localhost)' });
+    if (isLocalOrigin(c.CUSTOMER_ORIGIN)) ctx.addIssue({ code: 'custom', path: ['CUSTOMER_ORIGIN'], message: 'must be set to the production customer URL (not localhost)' });
+    if (c.OTP_DEV_ECHO) ctx.addIssue({ code: 'custom', path: ['OTP_DEV_ECHO'], message: 'must be false in production' });
+    if (c.PAYMENT_PROVIDER === 'mock') ctx.addIssue({ code: 'custom', path: ['PAYMENT_PROVIDER'], message: 'mock is not allowed in production' });
+    if (c.WHATSAPP_PROVIDER === 'console') ctx.addIssue({ code: 'custom', path: ['WHATSAPP_PROVIDER'], message: 'console provider is not allowed in production; integrate the in-house WhatsApp API' });
+    if (!c.COOKIE_SECURE) ctx.addIssue({ code: 'custom', path: ['COOKIE_SECURE'], message: 'must be true in production (HTTPS)' });
+    if (c.DATA_ENCRYPTION_KEY === DEV_ENCRYPTION_KEY)
+      ctx.addIssue({ code: 'custom', path: ['DATA_ENCRYPTION_KEY'], message: 'replace the example key' });
+    if (c.JWT_CUSTOMER_SECRET.startsWith('change-me') || c.JWT_STAFF_SECRET.startsWith('change-me'))
+      ctx.addIssue({ code: 'custom', path: ['JWT_*_SECRET'], message: 'replace the example secrets' });
+  });
+
+const parsed = schema.safeParse(process.env);
+if (!parsed.success) {
+  // Fail fast with variable names only — never print secret values.
+  const problems = parsed.error.issues.map((i) => `  ${i.path.join('.')}: ${i.message}`).join('\n');
+  throw new Error(`Invalid API configuration:\n${problems}`);
+}
+
+export const config = parsed.data;
+export type AppConfig = typeof config;
