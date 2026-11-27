@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { BadRequestException } from '@nestjs/common';
-import { createOrderSchema } from '../shared';
+import { createOrderSchema, hasPermission, LOGIN_ROLES } from '../shared';
+import { branchScopeList, canSignIn } from './auth';
 import { hashPassword, verifyPassword } from './password';
 import { ZodPipe } from './zod.pipe';
 import { addDays, istRange } from './util';
@@ -45,5 +46,69 @@ describe('date helpers', () => {
   it('builds IST day bounds and adds days across months', () => {
     expect(istRange('2026-11-20', '2026-11-20').gte.toISOString()).toBe('2026-11-19T18:30:00.000Z');
     expect(addDays('2026-10-04', 60)).toBe('2026-12-03');
+  });
+});
+
+describe('staff login policy & permissions', () => {
+  const openBranch = { id: 'b1', code: '121', name: 'Kukatpally', active: true };
+  const closedBranch = { id: 'b2', code: 'LFC', name: 'Main branch', active: false };
+
+  it('allows login only for OWNER and CASHIER with exactly one open branch', () => {
+    expect(LOGIN_ROLES).toEqual(['OWNER', 'CASHIER']);
+    expect(canSignIn({ id: '1', name: 'Owner', role: 'OWNER', branch: null })).toBe(true);
+    expect(canSignIn({ id: '2', name: 'Cashier', role: 'CASHIER', branch: openBranch })).toBe(true);
+    expect(canSignIn({ id: '3', name: 'Cashier Closed', role: 'CASHIER', branch: closedBranch })).toBe(false);
+    expect(
+      canSignIn({
+        id: '3b',
+        name: 'Cashier Multi',
+        role: 'CASHIER',
+        branch: openBranch,
+        branches: [{ branch: openBranch }, { branch: { ...closedBranch, active: true } }],
+      }),
+    ).toBe(false);
+    expect(
+      canSignIn({
+        id: '3c',
+        name: 'Cashier Mixed',
+        role: 'CASHIER',
+        branch: openBranch,
+        branches: [{ branch: openBranch }, { branch: closedBranch }],
+      }),
+    ).toBe(false);
+    expect(canSignIn({ id: '4', name: 'Manager', role: 'MANAGER', branch: openBranch })).toBe(false);
+    expect(canSignIn({ id: '5', name: 'Chef', role: 'CHEF', branch: openBranch })).toBe(false);
+    expect(canSignIn({ id: '6', name: 'Staff', role: 'STAFF', branch: openBranch })).toBe(false);
+  });
+
+  it('blocks multi-branch CASHIER in branchScopeList and restricts single-branch CASHIER', () => {
+    expect(
+      branchScopeList({ id: '2', name: 'Cashier', role: 'CASHIER', username: 'c1', branch: openBranch, branches: [openBranch] }),
+    ).toEqual(['b1']);
+    expect(() =>
+      branchScopeList({
+        id: '2',
+        name: 'Cashier',
+        role: 'CASHIER',
+        username: 'c1',
+        branch: null,
+        branches: [openBranch, { id: 'b2', code: 'LFC', name: 'Main branch' }],
+      }),
+    ).toThrow(/exactly one open branch/);
+    expect(() =>
+      branchScopeList({ id: '2', name: 'Cashier', role: 'CASHIER', username: 'c1', branch: openBranch, branches: [openBranch] }, 'b2'),
+    ).toThrow(/do not have access/);
+  });
+
+  it('restricts CASHIER to orders.view and orders.payment only', () => {
+    expect(hasPermission('CASHIER', 'orders.view')).toBe(true);
+    expect(hasPermission('CASHIER', 'orders.payment')).toBe(true);
+    expect(hasPermission('CASHIER', 'orders.refund')).toBe(false);
+    expect(hasPermission('CASHIER', 'orders.cancel')).toBe(false);
+    expect(hasPermission('CASHIER', 'employees.manage')).toBe(false);
+    expect(hasPermission('CASHIER', 'payroll.manage')).toBe(false);
+    expect(hasPermission('MANAGER', 'orders.view')).toBe(false);
+    expect(hasPermission('CHEF', 'orders.kitchen')).toBe(false);
+    expect(hasPermission('OWNER', 'payroll.manage')).toBe(true);
   });
 });

@@ -87,7 +87,7 @@ export class EmployeesService {
     }
     if (!input.username) return;
     if (!LOGIN_ROLES.includes(input.role)) {
-      throw appError(400, 'VALIDATION', 'This role cannot have a login', { fieldErrors: { role: ['Choose Owner, Manager, Cashier or Chef'] } });
+      throw appError(400, 'VALIDATION', 'Only Owner and Cashier roles can have a login', { fieldErrors: { role: ['Only Owner and Cashier can have a login'] } });
     }
     if (input.role !== 'OWNER' && branchIds.length === 0) {
       throw appError(400, 'VALIDATION', 'Choose at least one branch for this login', { fieldErrors: { branchIds: ['Required for a login'], branchId: ['Required for a login'] } });

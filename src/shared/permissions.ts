@@ -5,35 +5,35 @@ import type { Role } from './enums';
  * the web uses it only to hide controls (UX, not security).
  */
 export const PERMISSIONS = {
-  'orders.view': ['OWNER', 'MANAGER', 'CASHIER', 'CHEF'],
-  'orders.payment': ['OWNER', 'MANAGER', 'CASHIER'],
-  'orders.kitchen': ['OWNER', 'MANAGER', 'CHEF'],
-  'orders.cancel': ['OWNER', 'MANAGER'],
+  'orders.view': ['OWNER', 'CASHIER'],
+  'orders.payment': ['OWNER', 'CASHIER'],
+  'orders.kitchen': ['OWNER'],
+  'orders.cancel': ['OWNER'],
   /** Only the owner can issue refunds on paid orders. */
   'orders.refund': ['OWNER'],
   /** Create branches and see every branch together. */
   'branches.manage': ['OWNER'],
-  'menu.manage': ['OWNER', 'MANAGER'],
-  'tables.manage': ['OWNER', 'MANAGER'],
+  'menu.manage': ['OWNER'],
+  'tables.manage': ['OWNER'],
   'settings.manage': ['OWNER'],
-  'customers.view': ['OWNER', 'MANAGER'],
+  'customers.view': ['OWNER'],
   'customers.export': ['OWNER'],
-  'reports.view': ['OWNER', 'MANAGER'],
-  'employees.manage': ['OWNER', 'MANAGER'],
-  'attendance.manage': ['OWNER', 'MANAGER'],
-  'leave.approve': ['OWNER', 'MANAGER'],
+  'reports.view': ['OWNER'],
+  'employees.manage': ['OWNER'],
+  'attendance.manage': ['OWNER'],
+  'leave.approve': ['OWNER'],
   /** Salary figures, payroll policy and payroll runs. */
   'payroll.manage': ['OWNER'],
   /** WhatsApp campaigns, audiences and the connection to the marketing tool. */
   'marketing.manage': ['OWNER'],
   /** API keys for external tools (WhatsApp marketing tool). */
   'integrations.manage': ['OWNER'],
-  /** Cashiers are excluded: the owner records attendance and leave. */
-  'self.service': ['OWNER', 'MANAGER', 'CHEF', 'STAFF'],
+  /** Owner manages all attendance and leave. */
+  'self.service': ['OWNER'],
 } as const satisfies Record<string, readonly Role[]>;
 
-/** Only these roles may have a login; other employees exist for attendance and salary only. */
-export const LOGIN_ROLES: readonly Role[] = ['OWNER', 'MANAGER', 'CASHIER', 'CHEF'];
+/** Only OWNER and CASHIER may have a login; Manager, Chef and Staff exist for attendance and salary only. */
+export const LOGIN_ROLES: readonly Role[] = ['OWNER', 'CASHIER'];
 
 export type Permission = keyof typeof PERMISSIONS;
 

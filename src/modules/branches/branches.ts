@@ -125,120 +125,34 @@ export class BranchesService {
     if (await this.prisma.branch.findUnique({ where: { code: input.code } })) {
       throw appError(409, 'CONFLICT', 'This code is already used', { fieldErrors: { code: ['Code already used'] } });
     }
-    const email = input.loginEmail?.trim().toLowerCase() || '';
-    const password = input.loginPassword || '';
-    if (!email) {
-      throw appError(400, 'VALIDATION', 'Enter a branch login email', { fieldErrors: { loginEmail: ['Email is required'] } });
-    }
-    if (!password) {
-      throw appError(400, 'VALIDATION', 'Set a password for the branch login', { fieldErrors: { loginPassword: ['Password is required (at least 8 characters)'] } });
-    }
-    await this.assertEmailFree(email);
-    const passwordHash = await hashPassword(password);
     const { loginEmail: _e, loginPassword: _p, ...branchInput } = input;
     const main = await this.main();
-    try {
-      const b = await this.prisma.$transaction(async (tx) => {
-        const created = await tx.branch.create({
-          data: { ...branchInput, gstin: branchInput.gstin || null, fssaiNo: branchInput.fssaiNo || null, gstEnabled: main.gstEnabled },
-        });
-        const mgr = await tx.employee.create({
-          data: {
-            name: `${created.name} Manager`,
-            designation: 'Branch Manager',
-            role: 'MANAGER',
-            branchId: created.id,
-            joinDate: todayIST(),
-            active: true,
-            email,
-            username: null,
-            passwordHash,
-            branches: { create: { branchId: created.id } },
-          },
-        });
-        await this.audit.log(actorId, 'branch.create', 'Branch', created.id, { code: created.code, name: created.name, managerId: mgr.id }, tx);
-        return created;
+    const b = await this.prisma.$transaction(async (tx) => {
+      const created = await tx.branch.create({
+        data: { ...branchInput, gstin: branchInput.gstin || null, fssaiNo: branchInput.fssaiNo || null, gstEnabled: main.gstEnabled },
       });
-      return branchDto(b, email);
-    } catch (e) {
-      if (e instanceof Prisma.PrismaClientKnownRequestError && e.code === 'P2002') {
-        throw appError(409, 'CONFLICT', 'This email is already used by another account', {
-          fieldErrors: { loginEmail: ['This email is already in use'] },
-        });
-      }
-      throw e;
-    }
+      await this.audit.log(actorId, 'branch.create', 'Branch', created.id, { code: created.code, name: created.name }, tx);
+      return created;
+    });
+    return branchDto(b, null);
   }
 
   async update(id: string, input: BranchInput, actorId: string): Promise<BranchDto> {
     const before = await this.get(id);
     if (before.isMain && !input.active) throw appError(400, 'MAIN_BRANCH', 'The main branch cannot be switched off');
-    const existingMgr = await this.findBranchManager(this.prisma, id);
-    const email = input.loginEmail?.trim().toLowerCase() || '';
-    const password = input.loginPassword || '';
-
-    if (existingMgr) {
-      if (!email) {
-        throw appError(400, 'VALIDATION', 'Email is required for the branch login', { fieldErrors: { loginEmail: ['Email is required'] } });
-      }
-      if (email !== existingMgr.email) await this.assertEmailFree(email, existingMgr.id);
-    } else if (password && !email) {
-      throw appError(400, 'VALIDATION', 'Enter a branch login email', { fieldErrors: { loginEmail: ['Email is required'] } });
-    } else if (email && !password) {
-      throw appError(400, 'VALIDATION', 'Set a password for the new branch login', { fieldErrors: { loginPassword: ['Password is required (at least 8 characters)'] } });
-    } else if (email) {
-      await this.assertEmailFree(email);
-    }
-
-    const passwordHash = password ? await hashPassword(password) : undefined;
     // The code is part of printed QR codes and bill numbers, so it never changes.
     const { code: _code, loginEmail: _e, loginPassword: _p, ...data } = input;
-    try {
-      const b = await this.prisma.$transaction(async (tx) => {
-        const updated = await tx.branch.update({ where: { id }, data: { ...data, gstin: data.gstin || null, fssaiNo: data.fssaiNo || null } });
-        if (existingMgr && (email !== existingMgr.email || passwordHash)) {
-          await tx.employee.update({
-            where: { id: existingMgr.id },
-            data: {
-              email,
-              ...(passwordHash ? { passwordHash } : {}),
-              sessionVersion: { increment: 1 },
-            },
-          });
-        } else if (!existingMgr && email && passwordHash) {
-          await tx.employee.create({
-            data: {
-              name: `${updated.name} Manager`,
-              designation: 'Branch Manager',
-              role: 'MANAGER',
-              branchId: updated.id,
-              joinDate: todayIST(),
-              active: true,
-              email,
-              username: null,
-              passwordHash,
-              branches: { create: { branchId: updated.id } },
-            },
-          });
-        }
-        await this.audit.log(actorId, 'branch.update', 'Branch', id, {
-          name: [before.name, updated.name],
-          active: [before.active, updated.active],
-          gstin: [before.gstin, updated.gstin],
-          emailChanged: Boolean(email && email !== existingMgr?.email),
-          passwordChanged: Boolean(passwordHash),
-        }, tx);
-        return updated;
-      });
-      return branchDto(b, email || existingMgr?.email || null);
-    } catch (e) {
-      if (e instanceof Prisma.PrismaClientKnownRequestError && e.code === 'P2002') {
-        throw appError(409, 'CONFLICT', 'This email is already used by another account', {
-          fieldErrors: { loginEmail: ['This email is already in use'] },
-        });
-      }
-      throw e;
-    }
+    const b = await this.prisma.$transaction(async (tx) => {
+      const updated = await tx.branch.update({ where: { id }, data: { ...data, gstin: data.gstin || null, fssaiNo: data.fssaiNo || null } });
+      await this.audit.log(actorId, 'branch.update', 'Branch', id, {
+        name: [before.name, updated.name],
+        active: [before.active, updated.active],
+        gstin: [before.gstin, updated.gstin],
+      }, tx);
+      return updated;
+    });
+    const emails = await this.branchEmailMap([b.id]);
+    return branchDto(b, emails.get(b.id) ?? null);
   }
 }
 
