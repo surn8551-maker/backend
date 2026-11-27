@@ -62,10 +62,10 @@ export class CustomerAuthService {
     const code = String(randomInt(0, 1_000_000)).padStart(6, '0');
     // Invalidate older codes so only the newest one works.
     await this.prisma.otpChallenge.updateMany({ where: { phone, consumedAt: null }, data: { consumedAt: new Date() } });
-    await this.prisma.otpChallenge.create({
+    const ch = await this.prisma.otpChallenge.create({
       data: { phone, ip, codeHash: this.hash(phone, code), expiresAt: new Date(Date.now() + OTP_TTL_S * 1000) },
     });
-    await this.notify.sendOtp(phone, code);
+    await this.notify.sendOtp(phone, code, `otp_${ch.id}`);
     return {
       sent: true,
       expiresInSeconds: OTP_TTL_S,

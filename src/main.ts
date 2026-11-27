@@ -13,8 +13,9 @@ const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
 async function bootstrap() {
   const app = await NestFactory.create<NestExpressApplication>(AppModule, { bufferLogs: false });
   app.setGlobalPrefix('api');
-  // The web app proxies /api to this server; trust X-Forwarded-For only from the local proxy.
-  app.set('trust proxy', 'loopback');
+  // In production (Render), trust only the single immediate reverse-proxy hop (never `true`).
+  // In local dev/test, trust only the loopback Next.js proxy.
+  app.set('trust proxy', config.NODE_ENV === 'production' ? 1 : 'loopback');
   app.disable('x-powered-by');
   app.use(cookieParser());
 
@@ -42,8 +43,9 @@ async function bootstrap() {
   app.enableCors({ origin: [config.WEB_ORIGIN, config.CUSTOMER_ORIGIN], credentials: true });
   app.useGlobalFilters(new AllExceptionsFilter());
   app.enableShutdownHooks();
-  await app.listen(config.PORT, '127.0.0.1');
-  new Logger('Bootstrap').log(`API listening on http://127.0.0.1:${config.PORT}/api (payment=${config.PAYMENT_PROVIDER}, whatsapp=${config.WHATSAPP_PROVIDER})`);
+  const host = config.NODE_ENV === 'production' ? '0.0.0.0' : '127.0.0.1';
+  await app.listen(config.PORT, host);
+  new Logger('Bootstrap').log(`API listening on http://${host}:${config.PORT}/api (payment=${config.PAYMENT_PROVIDER}, whatsapp=${config.WHATSAPP_PROVIDER})`);
 }
 
 void bootstrap();

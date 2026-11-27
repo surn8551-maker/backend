@@ -1,16 +1,18 @@
 import { Global, Inject, Injectable, Logger, Module } from '@nestjs/common';
-import { formatINR } from '../../shared';
+import { randomUUID } from 'node:crypto';
+import { formatINR, toWaId } from '../../shared';
 import { config } from '../../config';
 import { appError } from '../../common/errors';
+import { ConnectionService } from '../marketing/connection.service';
+import { MarketingModule } from '../marketing/marketing.module';
 
 /**
- * WhatsApp delivery port. To integrate the in-house WhatsApp tool:
- *  1. implement this interface in e.g. InHouseWhatsAppProvider (HTTP call to that API, with timeout),
- *  2. add its name to WHATSAPP_PROVIDER in config.ts and select it in the factory below.
- * OTP messages normally require an approved "authentication" template on the WhatsApp Business account.
+ * WhatsApp delivery port.
+ * - "console": development logger
+ * - "connection": reuses the encrypted WhatsAppConnection (InHouseProvider / MetaCloudProvider)
  */
 export interface WhatsAppProvider {
-  sendOtp(phone: string, code: string): Promise<void>;
+  sendOtp(phone: string, code: string, clientRef?: string): Promise<void>;
   sendText(phone: string, text: string): Promise<void>;
 }
 
@@ -25,6 +27,36 @@ class ConsoleWhatsAppProvider implements WhatsAppProvider {
   }
 }
 
+/** Production provider: sends OTP via the configured WhatsAppConnection (InHouseProvider / MetaCloudProvider). */
+export class ConnectionWhatsAppProvider implements WhatsAppProvider {
+  private readonly log = new Logger('WhatsApp(connection)');
+
+  constructor(
+    private readonly connection: Pick<ConnectionService, 'port'>,
+    private readonly otpTemplate = config.WHATSAPP_OTP_TEMPLATE,
+    private readonly otpLanguage = config.WHATSAPP_OTP_LANGUAGE,
+  ) {}
+
+  async sendOtp(phone: string, code: string, clientRef?: string): Promise<void> {
+    if (!this.otpTemplate) {
+      throw new Error('WHATSAPP_OTP_TEMPLATE is not configured');
+    }
+    const port = await this.connection.port();
+    await port.sendTemplate({
+      to: toWaId(phone),
+      template: this.otpTemplate,
+      language: this.otpLanguage,
+      bodyParams: [code],
+      clientRef: clientRef ?? `otp_${randomUUID()}`,
+    });
+  }
+
+  async sendText(phone: string, _text: string): Promise<void> {
+    // Transactional bill/ready/refund templates are not configured yet; never block order flows.
+    this.log.debug(`Skipped non-template transactional text for ******${phone.slice(-4)} (template not configured)`);
+  }
+}
+
 export const WHATSAPP = Symbol('WHATSAPP');
 
 @Injectable()
@@ -33,11 +65,11 @@ export class NotificationsService {
   constructor(@Inject(WHATSAPP) private readonly wa: WhatsAppProvider) {}
 
   /** OTP delivery failure must surface to the user (they cannot proceed). */
-  async sendOtp(phone: string, code: string): Promise<void> {
+  async sendOtp(phone: string, code: string, clientRef?: string): Promise<void> {
     try {
-      await this.wa.sendOtp(phone, code);
+      await this.wa.sendOtp(phone, code, clientRef);
     } catch (e) {
-      this.log.error(`OTP send failed: ${(e as Error).message}`);
+      this.log.error(`OTP send failed for ******${phone.slice(-4)}: ${(e as Error).message}`);
       throw appError(503, 'OTP_SEND_FAILED', 'Could not send the code right now. Please try again shortly.');
     }
   }
@@ -72,15 +104,13 @@ export class NotificationsService {
 
 @Global()
 @Module({
+  imports: [MarketingModule],
   providers: [
     {
       provide: WHATSAPP,
-      useFactory: (): WhatsAppProvider => {
-        switch (config.WHATSAPP_PROVIDER) {
-          case 'console':
-            return new ConsoleWhatsAppProvider();
-        }
-      },
+      inject: [ConnectionService],
+      useFactory: (connection: ConnectionService): WhatsAppProvider =>
+        config.WHATSAPP_PROVIDER === 'connection' ? new ConnectionWhatsAppProvider(connection) : new ConsoleWhatsAppProvider(),
     },
     NotificationsService,
   ],

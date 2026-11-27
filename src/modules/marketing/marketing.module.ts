@@ -147,5 +147,6 @@ export class MarketingController {
 @Module({
   providers: [ConnectionService, AudienceService, CampaignsService, ApiKeyGuard],
   controllers: [MarketingController, ApiKeysController, IntegrationApiController],
+  exports: [ConnectionService],
 })
 export class MarketingModule {}
