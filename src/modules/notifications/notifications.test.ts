@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { ConnectionWhatsAppProvider, NotificationsService } from './notifications';
+import { ConnectionWhatsAppProvider, DisabledWhatsAppProvider, NotificationsService } from './notifications';
 
 describe('ConnectionWhatsAppProvider & NotificationsService', () => {
   it('sends OTP using configured template, language, toWaId and idempotent clientRef', async () => {
@@ -34,5 +34,14 @@ describe('ConnectionWhatsAppProvider & NotificationsService', () => {
       status: 503,
       response: { code: 'OTP_SEND_FAILED' },
     });
+  });
+
+  it('blocks OTP with 503 WHATSAPP_DISABLED and skips text when WHATSAPP_PROVIDER=disabled', async () => {
+    const svc = new NotificationsService(new DisabledWhatsAppProvider());
+    await expect(svc.sendOtp('9876543210', '654321', 'otp_ch3')).rejects.toMatchObject({
+      status: 503,
+      response: { code: 'WHATSAPP_DISABLED' },
+    });
+    await expect(svc.sendBill('9876543210', { orderNo: 1, totalPaise: 10000, billToken: 'tok', invoiceNumber: 'LFC/2627/000001' })).resolves.toBeUndefined();
   });
 });

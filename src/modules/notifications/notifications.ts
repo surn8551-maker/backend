@@ -1,4 +1,4 @@
-import { Global, Inject, Injectable, Logger, Module } from '@nestjs/common';
+import { Global, HttpException, Inject, Injectable, Logger, Module } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
 import { formatINR, toWaId } from '../../shared';
 import { config } from '../../config';
@@ -24,6 +24,20 @@ class ConsoleWhatsAppProvider implements WhatsAppProvider {
   }
   async sendText(phone: string, text: string) {
     this.log.log(`To ******${phone.slice(-4)}: ${text}`);
+  }
+}
+
+/** Production-safe disabled provider: boots without WhatsApp and blocks OTP with 503 Service Unavailable. */
+export class DisabledWhatsAppProvider implements WhatsAppProvider {
+  private readonly log = new Logger('WhatsApp(disabled)');
+
+  async sendOtp(phone: string): Promise<never> {
+    this.log.warn(`Blocked OTP request for ******${phone.slice(-4)} because WHATSAPP_PROVIDER=disabled`);
+    throw appError(503, 'WHATSAPP_DISABLED', 'WhatsApp OTP login is temporarily unavailable. Please order at the counter.');
+  }
+
+  async sendText(phone: string): Promise<void> {
+    this.log.debug(`Skipped WhatsApp message for ******${phone.slice(-4)} because WHATSAPP_PROVIDER=disabled`);
   }
 }
 
@@ -69,6 +83,7 @@ export class NotificationsService {
     try {
       await this.wa.sendOtp(phone, code, clientRef);
     } catch (e) {
+      if (e instanceof HttpException) throw e;
       this.log.error(`OTP send failed for ******${phone.slice(-4)}: ${(e as Error).message}`);
       throw appError(503, 'OTP_SEND_FAILED', 'Could not send the code right now. Please try again shortly.');
     }
@@ -109,8 +124,16 @@ export class NotificationsService {
     {
       provide: WHATSAPP,
       inject: [ConnectionService],
-      useFactory: (connection: ConnectionService): WhatsAppProvider =>
-        config.WHATSAPP_PROVIDER === 'connection' ? new ConnectionWhatsAppProvider(connection) : new ConsoleWhatsAppProvider(),
+      useFactory: (connection: ConnectionService): WhatsAppProvider => {
+        switch (config.WHATSAPP_PROVIDER) {
+          case 'connection':
+            return new ConnectionWhatsAppProvider(connection);
+          case 'disabled':
+            return new DisabledWhatsAppProvider();
+          case 'console':
+            return new ConsoleWhatsAppProvider();
+        }
+      },
     },
     NotificationsService,
   ],

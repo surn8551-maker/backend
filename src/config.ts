@@ -54,7 +54,7 @@ const schema = z
     WEB_ORIGIN: originUrl.default('http://localhost:3000'),
     CUSTOMER_ORIGIN: originUrl.default('http://localhost:3001'),
     COOKIE_SECURE: bool,
-    WHATSAPP_PROVIDER: z.enum(['console', 'connection']).default('console'),
+    WHATSAPP_PROVIDER: z.enum(['console', 'connection', 'disabled']).default('console'),
     WHATSAPP_OTP_TEMPLATE: z.string().trim().min(1).optional(),
     WHATSAPP_OTP_LANGUAGE: z.string().trim().min(1).default('en'),
     OTP_DEV_ECHO: bool,
@@ -85,7 +85,7 @@ const schema = z
     if (isLocalOrigin(c.CUSTOMER_ORIGIN)) ctx.addIssue({ code: 'custom', path: ['CUSTOMER_ORIGIN'], message: 'must be set to the production customer URL (not localhost)' });
     if (c.OTP_DEV_ECHO) ctx.addIssue({ code: 'custom', path: ['OTP_DEV_ECHO'], message: 'must be false in production' });
     if (c.PAYMENT_PROVIDER === 'mock') ctx.addIssue({ code: 'custom', path: ['PAYMENT_PROVIDER'], message: 'mock is not allowed in production' });
-    if (c.WHATSAPP_PROVIDER === 'console') ctx.addIssue({ code: 'custom', path: ['WHATSAPP_PROVIDER'], message: 'console provider is not allowed in production; set WHATSAPP_PROVIDER=connection' });
+    if (c.WHATSAPP_PROVIDER === 'console') ctx.addIssue({ code: 'custom', path: ['WHATSAPP_PROVIDER'], message: 'console provider is not allowed in production; set WHATSAPP_PROVIDER=connection or disabled' });
     if (c.WHATSAPP_PROVIDER === 'connection' && !c.WHATSAPP_OTP_TEMPLATE) {
       ctx.addIssue({ code: 'custom', path: ['WHATSAPP_OTP_TEMPLATE'], message: 'must be set to your approved WhatsApp OTP template name in production' });
     }
