@@ -69,7 +69,7 @@ function makeOrdersService(orderOverrides: Partial<any> = {}) {
       update: vi.fn(async ({ data }: any) => Object.assign(baseOrder, data)),
     },
     payment: {
-      findUnique: vi.fn(async () => (baseOrder.payments.length ? baseOrder.payments[0] : null)),
+      findFirst: vi.fn(async () => (baseOrder.payments.length ? baseOrder.payments[0] : null)),
       create: paymentCreate,
     },
     orderEvent: { create: vi.fn(async () => ({})) },
@@ -86,9 +86,9 @@ function makeOrdersService(orderOverrides: Partial<any> = {}) {
 }
 
 describe('OrdersService.confirmDemoPayment', () => {
-  it('marks demo order PAID without creating invoices or sending notifications, and blocks duplicate payment', async () => {
+  it('PREPAID: marks demo order PAID without creating invoices or sending notifications, and blocks duplicate payment', async () => {
     const { svc, invoiceCreate, invoiceCounterUpsert, notify } = makeOrdersService();
-    const paid = await svc.confirmDemoPayment('ord_1', 'cust_demo_1', 20000);
+    const paid = await svc.confirmDemoPayment('ord_1', { customerId: 'cust_demo_1', amountPaise: 20000 });
     expect(paid.paymentStatus).toBe('PAID');
     expect(paid.paymentMethod).toBe('ONLINE');
     expect(paid.invoiceNumber).toBeNull();
@@ -97,7 +97,23 @@ describe('OrdersService.confirmDemoPayment', () => {
     expect(notify.sendBill).not.toHaveBeenCalled();
     expect(notify.sendOwnerPaymentAlert).not.toHaveBeenCalled();
 
-    await expect(svc.confirmDemoPayment('ord_1', 'cust_demo_1', 20000)).rejects.toMatchObject({
+    await expect(svc.confirmDemoPayment('ord_1', { customerId: 'cust_demo_1', amountPaise: 20000 })).rejects.toMatchObject({
+      status: 409,
+      response: { code: 'ORDER_ALREADY_PAID' },
+    });
+  });
+
+  it('POSTPAID: marks unpaid demo order PAID via counter Cash/UPI/Card without invoices and blocks duplicate', async () => {
+    const { svc, invoiceCreate, invoiceCounterUpsert, notify } = makeOrdersService();
+    const paid = await svc.confirmDemoPayment('ord_1', { amountPaise: 20000, method: 'CASH', recordedBy: 'staff_1' });
+    expect(paid.paymentStatus).toBe('PAID');
+    expect(paid.paymentMethod).toBe('CASH');
+    expect(paid.invoiceNumber).toBeNull();
+    expect(invoiceCreate).not.toHaveBeenCalled();
+    expect(invoiceCounterUpsert).not.toHaveBeenCalled();
+    expect(notify.sendBill).not.toHaveBeenCalled();
+
+    await expect(svc.confirmDemoPayment('ord_1', { amountPaise: 20000, method: 'UPI', recordedBy: 'staff_1' })).rejects.toMatchObject({
       status: 409,
       response: { code: 'ORDER_ALREADY_PAID' },
     });
@@ -105,18 +121,18 @@ describe('OrdersService.confirmDemoPayment', () => {
 
   it('rejects real customer orders, wrong owners, and amount mismatches', async () => {
     const real = makeOrdersService({ customer: { phone: '9123456789' }, customerId: 'cust_real_1' });
-    await expect(real.svc.confirmDemoPayment('ord_1', 'cust_real_1', 20000)).rejects.toMatchObject({
+    await expect(real.svc.confirmDemoPayment('ord_1', { customerId: 'cust_real_1', amountPaise: 20000 })).rejects.toMatchObject({
       status: 403,
       response: { code: 'FORBIDDEN' },
     });
 
     const wrongOwner = makeOrdersService();
-    await expect(wrongOwner.svc.confirmDemoPayment('ord_1', 'other_cust', 20000)).rejects.toMatchObject({
+    await expect(wrongOwner.svc.confirmDemoPayment('ord_1', { customerId: 'other_cust', amountPaise: 20000 })).rejects.toMatchObject({
       status: 404,
     });
 
     const badAmount = makeOrdersService();
-    await expect(badAmount.svc.confirmDemoPayment('ord_1', 'cust_demo_1', 100)).rejects.toMatchObject({
+    await expect(badAmount.svc.confirmDemoPayment('ord_1', { customerId: 'cust_demo_1', amountPaise: 100 })).rejects.toMatchObject({
       status: 400,
       response: { code: 'AMOUNT_MISMATCH' },
     });

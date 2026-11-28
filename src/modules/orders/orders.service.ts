@@ -342,31 +342,36 @@ export class OrdersService {
   }
 
   /**
-   * Demo-only simulated payment confirmation.
-   * Verifies demo customer ownership, amount, and unpaid status without creating invoices,
-   * incrementing tax counters, triggering printer jobs, or sending real customer notifications.
+   * Demo-only simulated payment confirmation (both customer Pay Now and counter Mark paid).
+   * Verifies demo order, ownership (when customer-initiated), amount, and unpaid status without
+   * creating invoices, incrementing tax counters, triggering printer jobs, or sending notifications.
    */
-  async confirmDemoPayment(orderId: string, customerId: string, amountPaise: number): Promise<OrderDto> {
+  async confirmDemoPayment(
+    orderId: string,
+    opts: { customerId?: string; amountPaise: number; method?: PaymentMethod; recordedBy?: string | null },
+  ): Promise<OrderDto> {
+    const method: PaymentMethod = opts.method ?? 'ONLINE';
+    const provider = opts.recordedBy ? 'demo_counter' : 'demo';
+    const providerRef = `${provider}_${orderId}`;
+
     const order = await this.prisma.$transaction(async (tx) => {
       await tx.$queryRaw`SELECT id FROM "Order" WHERE id = ${orderId} FOR UPDATE`;
       const o = await tx.order.findUnique({ where: { id: orderId }, include: { customer: { select: { phone: true } } } });
-      if (!o || o.customerId !== customerId) throw notFound('Order');
+      if (!o || (opts.customerId && o.customerId !== opts.customerId)) throw notFound('Order');
       if (!o.customer.phone.startsWith('demo:')) {
         throw appError(403, 'FORBIDDEN', 'Simulated payment is only allowed for demo orders');
       }
       if (o.status === 'CANCELLED') throw appError(409, 'ORDER_NOT_PAYABLE', 'This order was cancelled');
       if (o.paymentStatus === 'PAID') throw appError(409, 'ORDER_ALREADY_PAID', 'This order is already paid');
-      if (amountPaise !== o.totalPaise) throw appError(400, 'AMOUNT_MISMATCH', 'Paid amount does not match the bill total');
-      const prior = await tx.payment.findUnique({
-        where: { provider_providerRef: { provider: 'demo', providerRef: `demo_${orderId}` } },
-      });
+      if (opts.amountPaise !== o.totalPaise) throw appError(400, 'AMOUNT_MISMATCH', 'Paid amount does not match the bill total');
+      const prior = await tx.payment.findFirst({ where: { orderId } });
       if (prior) throw appError(409, 'ORDER_ALREADY_PAID', 'This order is already paid');
 
       await tx.payment.create({
-        data: { orderId, provider: 'demo', providerRef: `demo_${orderId}`, method: 'ONLINE', amountPaise: o.totalPaise, recordedBy: null },
+        data: { orderId, provider, providerRef, method, amountPaise: o.totalPaise, recordedBy: opts.recordedBy ?? null },
       });
       const now = new Date();
-      await tx.orderEvent.create({ data: { orderId, from: o.status, to: 'COMPLETED', actorId: null, note: 'demo paid (demo:ONLINE)' } });
+      await tx.orderEvent.create({ data: { orderId, from: o.status, to: 'COMPLETED', actorId: opts.recordedBy ?? null, note: `demo paid (${provider}:${method})` } });
       return tx.order.update({
         where: { id: orderId },
         data: { paymentStatus: 'PAID', paidAt: now, status: 'COMPLETED', completedAt: now },
@@ -530,11 +535,11 @@ export class OrdersService {
     };
   }
 
-  /** Today's paid (and refunded) orders, newest first — feeds Live orders, the popup and auto-print. */
+  /** Today's paid (and refunded) orders, newest first — feeds Live orders and the payment popup. */
   async kitchenQueue(branchIds?: string[]): Promise<OrderDto[]> {
     const today = toShopDate(new Date());
     const rows = await this.prisma.order.findMany({
-      where: { ...branchWhere(branchIds), customer: { phone: { not: { startsWith: 'demo:' } } }, paymentStatus: { in: ['PAID', 'REFUNDED'] }, paidAt: istRange(today, today) },
+      where: { ...branchWhere(branchIds), paymentStatus: { in: ['PAID', 'REFUNDED'] }, paidAt: istRange(today, today) },
       orderBy: { paidAt: 'desc' },
       take: 1000,
       include: orderInclude,
@@ -578,10 +583,10 @@ export class OrdersService {
     return toOrderDto(updated);
   }
 
-  /** Orders placed in the last 3 hours whose payment is not confirmed yet (customer still paying, or paying cash). */
+  /** Unpaid orders placed in the last 24 hours (customer still paying online, or paying at the counter). */
   async awaitingPayment(branchIds?: string[]): Promise<OrderDto[]> {
     const rows = await this.prisma.order.findMany({
-      where: { ...branchWhere(branchIds), customer: { phone: { not: { startsWith: 'demo:' } } }, status: 'PLACED', paymentStatus: 'UNPAID', createdAt: { gte: new Date(Date.now() - 3 * 3600_000) } },
+      where: { ...branchWhere(branchIds), status: 'PLACED', paymentStatus: 'UNPAID', createdAt: { gte: new Date(Date.now() - 24 * 3600_000) } },
       orderBy: { createdAt: 'desc' },
       take: 50,
       include: orderInclude,

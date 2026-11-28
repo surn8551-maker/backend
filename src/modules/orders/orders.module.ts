@@ -96,7 +96,12 @@ export class PaymentsController {
     if (!isAuthorizedDemoKey(demoKey)) {
       throw appError(403, 'FORBIDDEN', 'Simulated payment is only available for demo orders');
     }
-    return this.orders.confirmDemoPayment(orderId, c.id, body.amountPaise);
+    return this.orders.confirmDemoPayment(orderId, {
+      customerId: c.id,
+      amountPaise: body.amountPaise,
+      method: 'ONLINE',
+      recordedBy: null,
+    });
   }
 }
 
@@ -141,6 +146,13 @@ export class AdminOrdersController {
   @Perm('orders.payment')
   async markPaid(@Param('id') id: string, @Body(new ZodPipe(markPaidSchema)) b: z.infer<typeof markPaidSchema>, @CurrentStaff() s: StaffPrincipal) {
     const o = await this.orders.getById(id, branchScopeList(s));
+    if (o.customerPhone.startsWith('demo:')) {
+      return this.orders.confirmDemoPayment(id, {
+        amountPaise: o.totalPaise,
+        method: b.method,
+        recordedBy: s.id,
+      });
+    }
     return this.orders.confirmPayment(id, {
       provider: 'counter',
       providerRef: `counter_${id}`,
