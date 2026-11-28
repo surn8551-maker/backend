@@ -44,4 +44,61 @@ describe('ConnectionWhatsAppProvider & NotificationsService', () => {
     });
     await expect(svc.sendBill('9876543210', { orderNo: 1, totalPaise: 10000, billToken: 'tok', invoiceNumber: 'LFC/2627/000001' })).resolves.toBeUndefined();
   });
+
+  it('sends email OTP and transactional emails via Nodemailer transport without failing orders on SMTP errors', async () => {
+    const sendMail = vi.fn(async () => ({ messageId: 'msg-1' }));
+    const svc = new NotificationsService(new DisabledWhatsAppProvider(), { sendMail });
+
+    await svc.sendEmailOtp('Customer@Example.com', '123456');
+    expect(sendMail).toHaveBeenCalledTimes(1);
+    const otpCall = sendMail.mock.calls[0]![0] as { to: string; subject: string; text: string; html: string };
+    expect(otpCall.to).toBe('Customer@Example.com');
+    expect(otpCall.text).toContain('123456');
+
+    await svc.sendPaidOrderEmail('Customer@Example.com', {
+      branchName: 'Kukatpally',
+      orderNo: 42,
+      invoiceNumber: '121/2627/000001',
+      totalPaise: 25200,
+      billToken: 'bill_tok',
+      items: [{ name: 'Paneer Tikka', qty: 1 }],
+    });
+    await svc.sendOwnerPaymentAlert('owner@example.com', {
+      branchName: 'Kukatpally',
+      orderNo: 42,
+      invoiceNumber: '121/2627/000001',
+      totalPaise: 25200,
+      paymentMethod: 'UPI',
+      orderType: 'TAKEAWAY',
+    });
+    await svc.sendRefundEmail('Customer@Example.com', {
+      branchName: 'Kukatpally',
+      orderNo: 42,
+      totalPaise: 25200,
+      reason: 'Item unavailable',
+    });
+    expect(sendMail).toHaveBeenCalledTimes(4);
+
+    // Non-blocking on SMTP failure for order alerts:
+    const failingSvc = new NotificationsService(new DisabledWhatsAppProvider(), {
+      sendMail: async () => {
+        throw new Error('SMTP down');
+      },
+    });
+    await expect(failingSvc.sendEmailOtp('a@b.com', '123456')).rejects.toMatchObject({ status: 503, response: { code: 'EMAIL_OTP_SEND_FAILED' } });
+    await expect(
+      failingSvc.sendOwnerPaymentAlert('owner@example.com', {
+        branchName: 'Kukatpally',
+        orderNo: 42,
+        invoiceNumber: '121/2627/000001',
+        totalPaise: 25200,
+        paymentMethod: 'CASH',
+        orderType: 'DINE_IN',
+      }),
+    ).resolves.toBeUndefined();
+
+    // Fails closed when SMTP is disabled:
+    const disabledSvc = new NotificationsService(new DisabledWhatsAppProvider(), null);
+    await expect(disabledSvc.sendEmailOtp('a@b.com', '123456')).rejects.toMatchObject({ status: 503, response: { code: 'EMAIL_DISABLED' } });
+  });
 });

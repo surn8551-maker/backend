@@ -18,6 +18,8 @@ import {
 import { z } from 'zod';
 import { orderListQuerySchema } from '../../shared';
 import { PrismaService } from '../../prisma/prisma.service';
+import { config } from '../../config';
+import { assertBranchAccess } from '../../common/auth';
 import { SettingsService } from '../settings/settings';
 import { NotificationsService } from '../notifications/notifications';
 import { BranchesService, CouponsService } from '../branches/branches';
@@ -132,7 +134,7 @@ export class OrdersService {
     const byId = new Map(rows.map((r) => [r.id, r]));
     const unavailable = ids.filter((id) => {
       const r = byId.get(id);
-      return !r || r.deletedAt || !r.available || !r.category.active || r.category.deletedAt;
+      return !r || r.deletedAt || !r.available || !r.category.active || r.category.deletedAt || (r.branchId !== null && r.branchId !== branch.id);
     });
     if (unavailable.length) {
       throw appError(409, 'ITEMS_UNAVAILABLE', 'Some items in your cart are no longer available', { unavailableItemIds: unavailable });
@@ -306,13 +308,33 @@ export class OrdersService {
         include: orderInclude,
       });
     });
-    // After commit: share the bill on WhatsApp. Failure is logged and never undoes the payment.
+    // After commit: share the bill on WhatsApp/Email and alert the owner via email (if configured). Failures never undo payment.
     void this.notify.sendBill(order.customer.phone, {
       orderNo: order.orderNo,
       totalPaise: order.totalPaise,
       billToken: order.billToken,
       invoiceNumber: order.invoice!.number,
     });
+    if (order.customer.email) {
+      void this.notify.sendPaidOrderEmail(order.customer.email, {
+        branchName: order.branch.name,
+        orderNo: order.orderNo,
+        invoiceNumber: order.invoice!.number,
+        totalPaise: order.totalPaise,
+        billToken: order.billToken,
+        items: order.items.map((i) => ({ name: i.name, qty: i.qty })),
+      });
+    }
+    if (config.OWNER_ALERT_EMAIL) {
+      void this.notify.sendOwnerPaymentAlert(config.OWNER_ALERT_EMAIL, {
+        branchName: order.branch.name,
+        orderNo: order.orderNo,
+        invoiceNumber: order.invoice!.number,
+        totalPaise: order.totalPaise,
+        paymentMethod: order.payments[0]?.method ?? p.method,
+        orderType: order.type,
+      });
+    }
     return toOrderDto(order);
   }
 
@@ -485,11 +507,11 @@ export class OrdersService {
    * outside the app (cash/UPI) until a payment gateway with refunds is connected.
    */
   async refund(orderId: string, reason: string, actor: StaffPrincipal): Promise<OrderDto> {
-    if (actor.role !== 'OWNER') throw appError(403, 'FORBIDDEN', 'Only the owner can refund orders');
     const updated = await this.prisma.$transaction(async (tx) => {
       await tx.$queryRaw`SELECT id FROM "Order" WHERE id = ${orderId} FOR UPDATE`;
       const o = await tx.order.findUnique({ where: { id: orderId } });
       if (!o) throw notFound('Order');
+      assertBranchAccess(actor, o.branchId);
       if (o.paymentStatus === 'REFUNDED') throw appError(409, 'ALREADY_REFUNDED', 'This order is already refunded');
       if (o.paymentStatus !== 'PAID') throw appError(409, 'NOT_PAID', 'Only paid orders can be refunded');
       const now = new Date();
@@ -502,6 +524,14 @@ export class OrdersService {
       });
     });
     void this.notify.sendRefund(updated.customer.phone, { orderNo: updated.orderNo, totalPaise: updated.totalPaise });
+    if (updated.customer.email) {
+      void this.notify.sendRefundEmail(updated.customer.email, {
+        branchName: updated.branch.name,
+        orderNo: updated.orderNo,
+        totalPaise: updated.totalPaise,
+        reason: updated.cancelReason,
+      });
+    }
     return toOrderDto(updated);
   }
 

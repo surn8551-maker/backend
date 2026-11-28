@@ -5,8 +5,11 @@ import { createHmac, randomInt, timingSafeEqual } from 'node:crypto';
 import type { Response } from 'express';
 import {
   marketingPreferenceSchema,
+  requestEmailOtpSchema,
   requestOtpSchema,
   staffLoginSchema,
+  verifyEmailOtpSchema,
+  verifyMyEmailOtpSchema,
   verifyOtpSchema,
   type CustomerMe,
   type StaffMe,
@@ -101,11 +104,72 @@ export class CustomerAuthService {
       update: { lastSeenAt: now, ...(input.name ? { name: input.name } : {}), ...optIn },
     });
   }
+
+  /** Optional email OTP: uses key `email:<addr>` in OtpChallenge; never marks a mobile number as verified. */
+  async requestEmailOtp(email: string, ip: string) {
+    const key = `email:${email}`;
+    const since = new Date(Date.now() - 10 * 60_000);
+    const [recent, byIp] = await Promise.all([
+      this.prisma.otpChallenge.findMany({ where: { phone: key, createdAt: { gte: since } }, orderBy: { createdAt: 'desc' } }),
+      this.prisma.otpChallenge.count({ where: { ip, createdAt: { gte: since } } }),
+    ]);
+    const last = recent[0];
+    if (last && Date.now() - last.createdAt.getTime() < OTP_RESEND_S * 1000) {
+      const wait = Math.ceil(OTP_RESEND_S - (Date.now() - last.createdAt.getTime()) / 1000);
+      throw appError(429, 'OTP_COOLDOWN', `Please wait ${wait}s before requesting another code`, { retryAfterSeconds: wait });
+    }
+    if (recent.length >= OTP_PER_PHONE_10MIN || byIp >= OTP_PER_IP_10MIN) {
+      throw appError(429, 'OTP_LIMIT', 'Too many codes requested. Please try again in 10 minutes.', { retryAfterSeconds: 600 });
+    }
+    const code = String(randomInt(0, 1_000_000)).padStart(6, '0');
+    await this.prisma.otpChallenge.updateMany({ where: { phone: key, consumedAt: null }, data: { consumedAt: new Date() } });
+    await this.prisma.otpChallenge.create({
+      data: { phone: key, ip, codeHash: this.hash(key, code), expiresAt: new Date(Date.now() + OTP_TTL_S * 1000) },
+    });
+    await this.notify.sendEmailOtp(email, code, Math.round(OTP_TTL_S / 60));
+    return {
+      sent: true,
+      expiresInSeconds: OTP_TTL_S,
+      resendAfterSeconds: OTP_RESEND_S,
+      ...(config.OTP_DEV_ECHO ? { devCode: code } : {}),
+    };
+  }
+
+  async verifyEmailOtp(input: z.infer<typeof verifyEmailOtpSchema>) {
+    const key = `email:${input.email}`;
+    const ch = await this.prisma.otpChallenge.findFirst({
+      where: { phone: key, consumedAt: null, expiresAt: { gt: new Date() } },
+      orderBy: { createdAt: 'desc' },
+    });
+    if (!ch) throw appError(400, 'OTP_EXPIRED', 'This code has expired. Please request a new one.');
+    if (ch.attempts >= OTP_MAX_ATTEMPTS) throw appError(429, 'OTP_LOCKED', 'Too many wrong attempts. Request a new code.');
+    const a = Buffer.from(ch.codeHash, 'hex');
+    const b = Buffer.from(this.hash(key, input.code), 'hex');
+    if (!timingSafeEqual(a, b)) {
+      const upd = await this.prisma.otpChallenge.update({ where: { id: ch.id }, data: { attempts: { increment: 1 } } });
+      throw appError(400, 'OTP_INVALID', 'Incorrect code', {
+        fieldErrors: { code: [`Incorrect code. ${Math.max(0, OTP_MAX_ATTEMPTS - upd.attempts)} attempts left.`] },
+      });
+    }
+    const consumed = await this.prisma.otpChallenge.updateMany({ where: { id: ch.id, consumedAt: null }, data: { consumedAt: new Date() } });
+    if (consumed.count !== 1) throw appError(400, 'OTP_EXPIRED', 'This code was already used. Please request a new one.');
+    if (!input.phone) {
+      return { emailVerified: true as const, email: input.email, customer: null };
+    }
+    const now = new Date();
+    const customer = await this.prisma.customer.upsert({
+      where: { phone: input.phone },
+      create: { phone: input.phone, name: input.name || null, consentAt: now },
+      update: { lastSeenAt: now, ...(input.name ? { name: input.name } : {}) },
+    });
+    return { emailVerified: true as const, email: input.email, customer };
+  }
 }
 
-const customerMe = (c: { id: string; phone: string; name: string | null; gstin: string | null; marketingOptIn: boolean }): CustomerMe => ({
+const customerMe = (c: { id: string; phone: string; email?: string | null; name: string | null; gstin: string | null; marketingOptIn: boolean }): CustomerMe => ({
   id: c.id,
   phone: c.phone,
+  email: c.email ?? null,
   name: c.name,
   gstin: c.gstin,
   marketingOptIn: c.marketingOptIn,
@@ -136,6 +200,41 @@ export class CustomerAuthController {
     const c = await this.svc.verifyOtp(body);
     await setCustomerSession(this.jwt, res, c.id);
     return customerMe(c);
+  }
+
+  @Post('email-otp/request')
+  @HttpCode(200)
+  @Throttle({ default: { limit: 10, ttl: 60_000 } })
+  requestEmail(@Body(new ZodPipe(requestEmailOtpSchema)) body: { email: string }, @Ip() ip: string) {
+    return this.svc.requestEmailOtp(body.email, ip);
+  }
+
+  @Post('email-otp/verify')
+  @HttpCode(200)
+  @Throttle({ default: { limit: 20, ttl: 60_000 } })
+  async verifyEmail(
+    @Body(new ZodPipe(verifyEmailOtpSchema)) body: z.infer<typeof verifyEmailOtpSchema>,
+    @Res({ passthrough: true }) res: Response,
+  ) {
+    const r = await this.svc.verifyEmailOtp(body);
+    if (r.customer) {
+      await setCustomerSession(this.jwt, res, r.customer.id);
+      return { emailVerified: true, email: r.email, customer: customerMe(r.customer) };
+    }
+    return { emailVerified: true, email: r.email, customer: null };
+  }
+
+  @Post('me/email/verify')
+  @HttpCode(200)
+  @UseGuards(CustomerGuard)
+  @Throttle({ default: { limit: 20, ttl: 60_000 } })
+  async verifyMyEmail(
+    @Body(new ZodPipe(verifyMyEmailOtpSchema)) body: z.infer<typeof verifyMyEmailOtpSchema>,
+    @CurrentCustomer() p: CustomerPrincipal,
+  ): Promise<CustomerMe> {
+    await this.svc.verifyEmailOtp({ email: body.email, code: body.code, consent: true });
+    const updated = await this.prisma.customer.update({ where: { id: p.id }, data: { email: body.email } });
+    return customerMe(updated);
   }
 
   @Get('me')

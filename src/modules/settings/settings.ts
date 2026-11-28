@@ -3,7 +3,7 @@ import type { Branch, Settings as SettingsRow } from '@prisma/client';
 import { gstSwitchSchema, settingsSchema, type PublicSettings, type Settings, type SettingsInput } from '../../shared';
 import { PrismaService } from '../../prisma/prisma.service';
 import { AuditService } from '../../common/audit.service';
-import { CurrentStaff, Perm, StaffGuard, type StaffPrincipal } from '../../common/auth';
+import { branchScopeList, CurrentStaff, Perm, StaffGuard, type StaffPrincipal } from '../../common/auth';
 import { ZodPipe } from '../../common/zod.pipe';
 import { BranchesService } from '../branches/branches';
 import { config } from '../../config';
@@ -97,9 +97,10 @@ export class SettingsController {
 
   @Put('admin/settings/gst')
   @UseGuards(StaffGuard)
-  @Perm('settings.manage')
+  @Perm('settings.manage', 'menu.manage')
   setGst(@Body(new ZodPipe(gstSwitchSchema)) body: { gstEnabled: boolean; branchId?: string }, @CurrentStaff() staff: StaffPrincipal) {
-    return this.settings.setGst(body.gstEnabled, staff.id, body.branchId);
+    const targetBranchId = staff.role === 'OWNER' ? body.branchId : branchScopeList(staff, body.branchId)![0];
+    return this.settings.setGst(body.gstEnabled, staff.id, targetBranchId);
   }
 }
 

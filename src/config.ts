@@ -58,6 +58,17 @@ const schema = z
     WHATSAPP_OTP_TEMPLATE: z.string().trim().min(1).optional(),
     WHATSAPP_OTP_LANGUAGE: z.string().trim().min(1).default('en'),
     OTP_DEV_ECHO: bool,
+    SMTP_ENABLED: bool,
+    SMTP_HOST: z.string().trim().min(1).default('smtp.gmail.com'),
+    SMTP_PORT: z.coerce.number().int().min(1).max(65535).default(465),
+    SMTP_SECURE: z
+      .enum(['true', 'false'])
+      .default('true')
+      .transform((v) => v === 'true'),
+    SMTP_USER: z.string().trim().min(1).optional(),
+    SMTP_PASS: z.string().min(1).optional(),
+    SMTP_FROM: z.string().trim().min(1).optional(),
+    OWNER_ALERT_EMAIL: z.string().trim().email().optional(),
     PAYMENT_PROVIDER: z.enum(['counter', 'mock']).default('counter'),
     /** Where uploaded menu photos are stored locally when Cloudinary is not configured. */
     UPLOAD_DIR: z.string().default('uploads'),
@@ -78,6 +89,13 @@ const schema = z
         code: 'custom',
         path: ['CLOUDINARY_CLOUD_NAME'],
         message: 'CLOUDINARY_CLOUD_NAME, CLOUDINARY_API_KEY and CLOUDINARY_API_SECRET must all be set together',
+      });
+    }
+    if (c.SMTP_ENABLED && (!c.SMTP_USER || !c.SMTP_PASS)) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['SMTP_USER'],
+        message: 'SMTP_USER and SMTP_PASS must be set when SMTP_ENABLED=true',
       });
     }
     if (c.NODE_ENV !== 'production') return;

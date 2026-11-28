@@ -87,7 +87,14 @@ export class EmployeesService {
     }
     if (!input.username) return;
     if (!LOGIN_ROLES.includes(input.role)) {
-      throw appError(400, 'VALIDATION', 'Only Owner and Cashier roles can have a login', { fieldErrors: { role: ['Only Owner and Cashier can have a login'] } });
+      throw appError(400, 'VALIDATION', 'Only Owner, Manager and Cashier roles can have a login', {
+        fieldErrors: { role: ['Only Owner, Manager and Cashier can have a login'] },
+      });
+    }
+    if ((input.role === 'CASHIER' || input.role === 'MANAGER') && branchIds.length !== 1) {
+      throw appError(400, 'VALIDATION', `A ${input.role.toLowerCase()} login must be assigned to exactly one branch`, {
+        fieldErrors: { branchIds: ['Choose exactly one branch'], branchId: ['Choose exactly one branch'] },
+      });
     }
     if (input.role !== 'OWNER' && branchIds.length === 0) {
       throw appError(400, 'VALIDATION', 'Choose at least one branch for this login', { fieldErrors: { branchIds: ['Required for a login'], branchId: ['Required for a login'] } });

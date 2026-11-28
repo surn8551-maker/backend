@@ -44,6 +44,21 @@ export const verifyOtpSchema = z.object({
   marketingOptIn: z.boolean().optional(),
 });
 
+export const emailSchema = z.string().trim().toLowerCase().email('Enter a valid email address').max(160);
+export const requestEmailOtpSchema = z.object({ email: emailSchema });
+export const verifyEmailOtpSchema = z.object({
+  email: emailSchema,
+  code: z.string().regex(/^\d{6}$/, 'Enter the 6-digit code'),
+  /** Optional mobile number if linking to a customer record; email verification never marks mobile as verified. */
+  phone: phoneSchema.optional(),
+  name: z.string().trim().max(80).optional(),
+  consent: z.literal(true, { error: 'Please accept to continue' }),
+});
+export const verifyMyEmailOtpSchema = z.object({
+  email: emailSchema,
+  code: z.string().regex(/^\d{6}$/, 'Enter the 6-digit code'),
+});
+
 // ---------- Orders ----------
 export const orderItemInputSchema = z.object({
   menuItemId: id,
@@ -108,6 +123,7 @@ export const categorySchema = z.object({
 
 export const menuItemSchema = z.object({
   categoryId: id,
+  branchId: id.nullable().optional(),
   name: z.string().trim().min(1).max(80),
   description: z.string().trim().max(300).optional().nullable(),
   pricePaise: paise,

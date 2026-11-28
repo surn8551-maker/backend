@@ -103,6 +103,7 @@ export interface Settings extends PublicSettings {
 export interface MenuItemDto {
   id: string;
   categoryId: string;
+  branchId?: string | null;
   name: string;
   description: string | null;
   pricePaise: number;
@@ -244,6 +245,7 @@ export interface StaffMe {
 export interface CustomerMe {
   id: string;
   phone: string;
+  email?: string | null;
   name: string | null;
   gstin: string | null;
   marketingOptIn: boolean;

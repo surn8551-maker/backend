@@ -41,8 +41,8 @@ export function branchScopeList(s: StaffPrincipal, requested?: string): string[]
   if (s.role === 'OWNER') return requested ? [requested] : undefined;
   const allowed = s.branches.map((b) => b.id);
   if (!allowed.length) throw appError(403, 'FORBIDDEN', 'Your login has no active branch assigned');
-  if (s.role === 'CASHIER' && allowed.length !== 1) {
-    throw appError(403, 'FORBIDDEN', 'A cashier must be assigned to exactly one open branch');
+  if ((s.role === 'CASHIER' || s.role === 'MANAGER') && allowed.length !== 1) {
+    throw appError(403, 'FORBIDDEN', 'Staff login must be assigned to exactly one open branch');
   }
   if (requested) {
     if (!allowed.includes(requested)) throw appError(403, 'FORBIDDEN', 'You do not have access to this branch');
@@ -145,11 +145,11 @@ function assignedBranchCount(e: LoginEmployee): number {
   return ids.size;
 }
 
-/** Authorised login roles may sign in; CASHIER requires exactly one assigned open branch. */
+/** Authorised login roles may sign in; CASHIER and MANAGER require exactly one assigned open branch. */
 export function canSignIn(e: LoginEmployee): boolean {
   if (!LOGIN_ROLES.includes(e.role)) return false;
   if (e.role === 'OWNER') return true;
-  if (e.role === 'CASHIER') {
+  if (e.role === 'CASHIER' || e.role === 'MANAGER') {
     return assignedBranchCount(e) === 1 && assignedActiveBranches(e).length === 1;
   }
   return assignedActiveBranches(e).length > 0;

@@ -15,9 +15,7 @@
     "db:deploy": "prisma migrate deploy",
     "db:seed": "prisma db seed",
     "db:studio": "prisma studio",
-    "postinstall": "prisma generate",
-    "dummy:add": "tsx prisma/dummy-data.ts add",
-    "dummy:remove": "tsx prisma/dummy-data.ts remove"
+    "postinstall": "prisma generate"
   },
   "prisma": {
     "seed": "tsx prisma/seed.ts"
@@ -31,6 +29,7 @@
     "@prisma/client": "~6.19.0",
     "cloudinary": "^2.11.0",
     "cookie-parser": "^1.4.7",
+    "nodemailer": "^10.6.1",
     "reflect-metadata": "^0.2.2",
     "rxjs": "^7.8.2",
     "zod": "^4.1.0"
@@ -43,6 +42,7 @@
     "@types/express": "^5.0.3",
     "@types/multer": "^2.3.0",
     "@types/node": "^22.18.0",
+    "@types/nodemailer": "^8.0.2",
     "prisma": "~6.19.0",
     "tsx": "^4.20.0",
     "typescript": "~5.9.3",

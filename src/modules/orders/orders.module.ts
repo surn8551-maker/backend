@@ -136,7 +136,6 @@ export class AdminOrdersController {
   @HttpCode(200)
   @Perm('orders.refund')
   async refund(@Param('id') id: string, @Body(new ZodPipe(refundSchema)) b: { reason: string }, @CurrentStaff() s: StaffPrincipal) {
-    if (s.role !== 'OWNER') throw appError(403, 'FORBIDDEN', 'Only the owner can refund orders');
     await this.orders.getById(id, branchScopeList(s));
     return this.orders.refund(id, b.reason, s);
   }

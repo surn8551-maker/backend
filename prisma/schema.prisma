@@ -144,6 +144,7 @@ model Branch {
   offers        Offer[]
   coupons       Coupon[]
   items         BranchMenuItem[]
+  exclusiveItems MenuItem[]
   staffBranches EmployeeBranch[]
 }
 
@@ -213,6 +214,9 @@ model MenuItem {
   id          String      @id @default(cuid())
   categoryId  String
   category    Category    @relation(fields: [categoryId], references: [id])
+  /// null = shared across all branches; set = exclusive to this branch.
+  branchId    String?
+  branch      Branch?     @relation(fields: [branchId], references: [id])
   name        String
   description String?
   pricePaise  Int
@@ -253,6 +257,7 @@ model Offer {
 model Customer {
   id         String   @id @default(cuid())
   phone      String   @unique
+  email      String?
   name       String?
   gstin      String?
   /// When the customer accepted the privacy notice (DPDP consent).

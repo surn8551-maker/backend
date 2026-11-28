@@ -53,8 +53,8 @@ describe('staff login policy & permissions', () => {
   const openBranch = { id: 'b1', code: '121', name: 'Kukatpally', active: true };
   const closedBranch = { id: 'b2', code: 'LFC', name: 'Main branch', active: false };
 
-  it('allows login only for OWNER and CASHIER with exactly one open branch', () => {
-    expect(LOGIN_ROLES).toEqual(['OWNER', 'CASHIER']);
+  it('allows login only for OWNER, single-branch MANAGER and single-branch CASHIER with an open branch', () => {
+    expect(LOGIN_ROLES).toEqual(['OWNER', 'MANAGER', 'CASHIER']);
     expect(canSignIn({ id: '1', name: 'Owner', role: 'OWNER', branch: null })).toBe(true);
     expect(canSignIn({ id: '2', name: 'Cashier', role: 'CASHIER', branch: openBranch })).toBe(true);
     expect(canSignIn({ id: '3', name: 'Cashier Closed', role: 'CASHIER', branch: closedBranch })).toBe(false);
@@ -67,47 +67,67 @@ describe('staff login policy & permissions', () => {
         branches: [{ branch: openBranch }, { branch: { ...closedBranch, active: true } }],
       }),
     ).toBe(false);
+    expect(canSignIn({ id: '4', name: 'Manager', role: 'MANAGER', branch: openBranch })).toBe(true);
+    expect(canSignIn({ id: '4b', name: 'Manager Closed', role: 'MANAGER', branch: closedBranch })).toBe(false);
     expect(
       canSignIn({
-        id: '3c',
-        name: 'Cashier Mixed',
-        role: 'CASHIER',
+        id: '4c',
+        name: 'Manager Multi',
+        role: 'MANAGER',
         branch: openBranch,
-        branches: [{ branch: openBranch }, { branch: closedBranch }],
+        branches: [{ branch: openBranch }, { branch: { ...closedBranch, active: true } }],
       }),
     ).toBe(false);
-    expect(canSignIn({ id: '4', name: 'Manager', role: 'MANAGER', branch: openBranch })).toBe(false);
     expect(canSignIn({ id: '5', name: 'Chef', role: 'CHEF', branch: openBranch })).toBe(false);
     expect(canSignIn({ id: '6', name: 'Staff', role: 'STAFF', branch: openBranch })).toBe(false);
   });
 
-  it('blocks multi-branch CASHIER in branchScopeList and restricts single-branch CASHIER', () => {
+  it('blocks multi-branch CASHIER/MANAGER in branchScopeList and restricts single-branch access', () => {
     expect(
       branchScopeList({ id: '2', name: 'Cashier', role: 'CASHIER', username: 'c1', branch: openBranch, branches: [openBranch] }),
     ).toEqual(['b1']);
+    expect(
+      branchScopeList({ id: '4', name: 'Manager', role: 'MANAGER', username: 'm1', branch: openBranch, branches: [openBranch] }),
+    ).toEqual(['b1']);
     expect(() =>
       branchScopeList({
-        id: '2',
-        name: 'Cashier',
-        role: 'CASHIER',
-        username: 'c1',
+        id: '4',
+        name: 'Manager',
+        role: 'MANAGER',
+        username: 'm1',
         branch: null,
         branches: [openBranch, { id: 'b2', code: 'LFC', name: 'Main branch' }],
       }),
     ).toThrow(/exactly one open branch/);
     expect(() =>
-      branchScopeList({ id: '2', name: 'Cashier', role: 'CASHIER', username: 'c1', branch: openBranch, branches: [openBranch] }, 'b2'),
+      branchScopeList({ id: '4', name: 'Manager', role: 'MANAGER', username: 'm1', branch: openBranch, branches: [openBranch] }, 'b2'),
     ).toThrow(/do not have access/);
   });
 
-  it('restricts CASHIER to orders.view and orders.payment only', () => {
+  it('restricts CASHIER and MANAGER permissions appropriately while keeping OWNER-only controls locked', () => {
     expect(hasPermission('CASHIER', 'orders.view')).toBe(true);
     expect(hasPermission('CASHIER', 'orders.payment')).toBe(true);
     expect(hasPermission('CASHIER', 'orders.refund')).toBe(false);
-    expect(hasPermission('CASHIER', 'orders.cancel')).toBe(false);
-    expect(hasPermission('CASHIER', 'employees.manage')).toBe(false);
-    expect(hasPermission('CASHIER', 'payroll.manage')).toBe(false);
-    expect(hasPermission('MANAGER', 'orders.view')).toBe(false);
+    expect(hasPermission('CASHIER', 'menu.manage')).toBe(false);
+    expect(hasPermission('MANAGER', 'orders.view')).toBe(true);
+    expect(hasPermission('MANAGER', 'orders.payment')).toBe(true);
+    expect(hasPermission('MANAGER', 'orders.kitchen')).toBe(true);
+    expect(hasPermission('MANAGER', 'orders.cancel')).toBe(true);
+    expect(hasPermission('MANAGER', 'orders.refund')).toBe(true);
+    expect(hasPermission('MANAGER', 'menu.manage')).toBe(true);
+    expect(hasPermission('MANAGER', 'menu.edit')).toBe(true);
+    expect(hasPermission('MANAGER', 'tables.manage')).toBe(false);
+    expect(hasPermission('MANAGER', 'customers.view')).toBe(true);
+    expect(hasPermission('MANAGER', 'reports.view')).toBe(true);
+    expect(hasPermission('MANAGER', 'employees.manage')).toBe(true);
+    expect(hasPermission('MANAGER', 'attendance.manage')).toBe(true);
+    expect(hasPermission('MANAGER', 'leave.approve')).toBe(true);
+    expect(hasPermission('MANAGER', 'payroll.manage')).toBe(true);
+    expect(hasPermission('MANAGER', 'settings.manage')).toBe(false);
+    expect(hasPermission('MANAGER', 'customers.export')).toBe(false);
+    expect(hasPermission('MANAGER', 'marketing.manage')).toBe(false);
+    expect(hasPermission('MANAGER', 'integrations.manage')).toBe(false);
+    expect(hasPermission('MANAGER', 'branches.manage')).toBe(false);
     expect(hasPermission('CHEF', 'orders.kitchen')).toBe(false);
     expect(hasPermission('OWNER', 'payroll.manage')).toBe(true);
   });

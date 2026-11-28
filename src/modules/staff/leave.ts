@@ -310,7 +310,7 @@ export class LeaveController {
 
   // ----- Holidays (readable by all staff, editable by managers) -----
   @Get('holidays')
-  @Perm('self.service')
+  @Perm('self.service', 'attendance.manage', 'leave.approve')
   holidays(@Query('year') year?: string) {
     const y = /^\d{4}$/.test(year ?? '') ? year! : toShopDate(new Date()).slice(0, 4);
     return this.prisma.holiday.findMany({ where: { date: { gte: `${y}-01-01`, lte: `${y}-12-31` } }, orderBy: { date: 'asc' } });

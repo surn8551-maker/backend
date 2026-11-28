@@ -41,6 +41,7 @@ export const toOfferRule = (o: Offer): OfferRule => ({
 const itemDto = (i: MenuItem): MenuItemDto => ({
   id: i.id,
   categoryId: i.categoryId,
+  branchId: i.branchId ?? null,
   name: i.name,
   description: i.description,
   pricePaise: i.pricePaise,
@@ -104,8 +105,10 @@ export class MenuService {
     const now = new Date();
     return cats.map((c) => ({
       ...this.catDto(c),
-      items: c.items.map((base) => {
-        const i = atBranch(base, branch, own.get(base.id));
+      items: c.items
+        .filter((base) => base.branchId === null || base.branchId === branch.id)
+        .map((base) => {
+          const i = atBranch(base, branch, own.get(base.id));
         const best = bestOffer({ menuItemId: i.id, categoryId: i.categoryId, unitPricePaise: i.pricePaise }, rules, now);
         const on = best !== null && best.discountPerUnitPaise > 0;
         return { ...itemDto(i), mainPricePaise: i.pricePaise === base.pricePaise && own.get(base.id)?.pricePaise == null ? null : base.pricePaise, offerPricePaise: on ? i.pricePaise - best.discountPerUnitPaise : null, offerName: on ? best.offer.name : null };
@@ -169,27 +172,38 @@ export class MenuService {
     return i;
   }
 
-  async createItem(input: MenuItemInput, actorId: string) {
+  async createItem(input: MenuItemInput, actor: StaffPrincipal) {
     await this.getCategory(input.categoryId);
-    const i = await this.prisma.menuItem.create({ data: { ...input, imageUrl: input.imageUrl || null } });
-    await this.audit.log(actorId, 'menuItem.create', 'MenuItem', i.id, { pricePaise: i.pricePaise });
+    const branchId = actor.role === 'OWNER' ? (input.branchId ?? null) : branchScopeList(actor)![0]!;
+    if (actor.role === 'OWNER' && branchId) await this.branches.get(branchId);
+    const i = await this.prisma.menuItem.create({ data: { ...input, branchId, imageUrl: input.imageUrl || null } });
+    await this.audit.log(actor.id, 'menuItem.create', 'MenuItem', i.id, { pricePaise: i.pricePaise, branchId });
     return itemDto(i);
   }
 
-  async updateItem(id: string, input: MenuItemInput, actorId: string) {
+  async updateItem(id: string, input: MenuItemInput, actor: StaffPrincipal) {
     const before = await this.getItem(id);
+    if (actor.role !== 'OWNER') {
+      if (!before.branchId) throw appError(403, 'FORBIDDEN', 'Only the owner can edit shared menu items');
+      assertBranchAccess(actor, before.branchId);
+    }
+    const branchId = actor.role === 'OWNER' ? (input.branchId ?? null) : before.branchId;
+    if (actor.role === 'OWNER' && branchId) await this.branches.get(branchId);
     await this.getCategory(input.categoryId);
-    const i = await this.prisma.menuItem.update({ where: { id }, data: { ...input, imageUrl: input.imageUrl || null } });
+    const i = await this.prisma.menuItem.update({ where: { id }, data: { ...input, branchId, imageUrl: input.imageUrl || null } });
     if (before.imageUrl && before.imageUrl !== i.imageUrl) await this.uploads.removeIfOwned(before.imageUrl);
     if (before.pricePaise !== i.pricePaise) {
-      await this.audit.log(actorId, 'menuItem.price', 'MenuItem', id, { from: before.pricePaise, to: i.pricePaise });
+      await this.audit.log(actor.id, 'menuItem.price', 'MenuItem', id, { from: before.pricePaise, to: i.pricePaise });
     }
     return itemDto(i);
   }
 
   /** Branch price; null goes back to the main price. The main branch's price is the item's own price. */
   async setBranchPrice(id: string, branchId: string, pricePaise: number | null, actorId: string) {
-    await this.getItem(id);
+    const item = await this.getItem(id);
+    if (item.branchId && item.branchId !== branchId) {
+      throw appError(403, 'FORBIDDEN', 'This item belongs to another branch');
+    }
     const b = await this.branches.get(branchId);
     if (b.isMain) throw appError(400, 'MAIN_BRANCH', 'Edit the item to change the main price');
     const key = { branchId_menuItemId: { branchId, menuItemId: id } };
@@ -201,6 +215,9 @@ export class MenuService {
 
   async setAvailability(id: string, available: boolean, branchId?: string) {
     const item = await this.getItem(id);
+    if (item.branchId && (!branchId || item.branchId !== branchId)) {
+      throw appError(403, 'FORBIDDEN', 'This item belongs to another branch');
+    }
     if (branchId) {
       const b = await this.branches.get(branchId);
       if (!b.isMain) {
@@ -215,12 +232,16 @@ export class MenuService {
     return itemDto(await this.prisma.menuItem.update({ where: { id }, data: { available } }));
   }
 
-  async deleteItem(id: string, actorId: string) {
+  async deleteItem(id: string, actor: StaffPrincipal) {
     const before = await this.getItem(id);
+    if (actor.role !== 'OWNER') {
+      if (!before.branchId) throw appError(403, 'FORBIDDEN', 'Only the owner can delete shared menu items');
+      assertBranchAccess(actor, before.branchId);
+    }
     await this.prisma.menuItem.update({ where: { id }, data: { deletedAt: new Date(), available: false, imageUrl: null } });
     await this.uploads.removeIfOwned(before.imageUrl);
     await this.prisma.offer.updateMany({ where: { itemId: id }, data: { active: false } });
-    await this.audit.log(actorId, 'menuItem.delete', 'MenuItem', id);
+    await this.audit.log(actor.id, 'menuItem.delete', 'MenuItem', id);
   }
 
   async assertMainAccess(actor: StaffPrincipal) {
@@ -241,7 +262,12 @@ export class MenuService {
       if (!input.branchId) throw appError(403, 'FORBIDDEN', 'Choose one of your assigned branches');
       assertBranchAccess(actor, input.branchId);
     }
-    if (input.itemId) await this.getItem(input.itemId);
+    if (input.itemId) {
+      const item = await this.getItem(input.itemId);
+      if (actor.role !== 'OWNER' && item.branchId && item.branchId !== input.branchId) {
+        throw appError(403, 'FORBIDDEN', 'This item belongs to another branch');
+      }
+    }
     if (input.categoryId) await this.getCategory(input.categoryId);
     if (input.branchId) await this.branches.get(input.branchId);
     return {
@@ -313,48 +339,46 @@ export class MenuController {
 
   @Post('admin/categories')
   @UseGuards(StaffGuard)
-  @Perm('menu.manage')
-  async createCategory(@Body(new ZodPipe(categorySchema)) b: CategoryInput, @CurrentStaff() s: StaffPrincipal) {
-    await this.menu.assertMainAccess(s);
+  @Perm('menu.edit')
+  createCategory(@Body(new ZodPipe(categorySchema)) b: CategoryInput, @CurrentStaff() s: StaffPrincipal) {
+    if (s.role !== 'OWNER') throw appError(403, 'FORBIDDEN', 'Only the owner can manage categories');
     return this.menu.createCategory(b);
   }
 
   @Put('admin/categories/:id')
   @UseGuards(StaffGuard)
-  @Perm('menu.manage')
-  async updateCategory(@Param('id') id: string, @Body(new ZodPipe(categorySchema)) b: CategoryInput, @CurrentStaff() s: StaffPrincipal) {
-    await this.menu.assertMainAccess(s);
+  @Perm('menu.edit')
+  updateCategory(@Param('id') id: string, @Body(new ZodPipe(categorySchema)) b: CategoryInput, @CurrentStaff() s: StaffPrincipal) {
+    if (s.role !== 'OWNER') throw appError(403, 'FORBIDDEN', 'Only the owner can manage categories');
     return this.menu.updateCategory(id, b);
   }
 
   @Delete('admin/categories/:id')
   @HttpCode(204)
   @UseGuards(StaffGuard)
-  @Perm('menu.manage')
-  async deleteCategory(@Param('id') id: string, @CurrentStaff() s: StaffPrincipal) {
-    await this.menu.assertMainAccess(s);
+  @Perm('menu.edit')
+  deleteCategory(@Param('id') id: string, @CurrentStaff() s: StaffPrincipal) {
+    if (s.role !== 'OWNER') throw appError(403, 'FORBIDDEN', 'Only the owner can manage categories');
     return this.menu.deleteCategory(id, s.id);
   }
 
   @Post('admin/items')
   @UseGuards(StaffGuard)
-  @Perm('menu.manage')
-  async createItem(@Body(new ZodPipe(menuItemSchema)) b: MenuItemInput, @CurrentStaff() s: StaffPrincipal) {
-    await this.menu.assertMainAccess(s);
-    return this.menu.createItem(b, s.id);
+  @Perm('menu.edit')
+  createItem(@Body(new ZodPipe(menuItemSchema)) b: MenuItemInput, @CurrentStaff() s: StaffPrincipal) {
+    return this.menu.createItem(b, s);
   }
 
   @Put('admin/items/:id')
   @UseGuards(StaffGuard)
-  @Perm('menu.manage')
-  async updateItem(@Param('id') id: string, @Body(new ZodPipe(menuItemSchema)) b: MenuItemInput, @CurrentStaff() s: StaffPrincipal) {
-    await this.menu.assertMainAccess(s);
-    return this.menu.updateItem(id, b, s.id);
+  @Perm('menu.edit')
+  updateItem(@Param('id') id: string, @Body(new ZodPipe(menuItemSchema)) b: MenuItemInput, @CurrentStaff() s: StaffPrincipal) {
+    return this.menu.updateItem(id, b, s);
   }
 
   @Put('admin/items/:id/branch-price/:branchId')
   @UseGuards(StaffGuard)
-  @Perm('menu.manage')
+  @Perm('menu.edit')
   branchPrice(@Param('id') id: string, @Param('branchId') branchId: string, @Body(new ZodPipe(branchPriceSchema)) b: { pricePaise: number | null }, @CurrentStaff() s: StaffPrincipal) {
     assertBranchAccess(s, branchId);
     return this.menu.setBranchPrice(id, branchId, b.pricePaise, s.id);
@@ -370,29 +394,28 @@ export class MenuController {
   @Delete('admin/items/:id')
   @HttpCode(204)
   @UseGuards(StaffGuard)
-  @Perm('menu.manage')
-  async deleteItem(@Param('id') id: string, @CurrentStaff() s: StaffPrincipal) {
-    await this.menu.assertMainAccess(s);
-    return this.menu.deleteItem(id, s.id);
+  @Perm('menu.edit')
+  deleteItem(@Param('id') id: string, @CurrentStaff() s: StaffPrincipal) {
+    return this.menu.deleteItem(id, s);
   }
 
   @Get('admin/offers')
   @UseGuards(StaffGuard)
-  @Perm('menu.manage')
+  @Perm('menu.edit')
   offers(@CurrentStaff() s: StaffPrincipal) {
     return this.menu.listOffers(branchScopeList(s));
   }
 
   @Post('admin/offers')
   @UseGuards(StaffGuard)
-  @Perm('menu.manage')
+  @Perm('menu.edit')
   createOffer(@Body(new ZodPipe(offerSchema)) b: OfferInput, @CurrentStaff() s: StaffPrincipal) {
     return this.menu.createOffer(b, s);
   }
 
   @Put('admin/offers/:id')
   @UseGuards(StaffGuard)
-  @Perm('menu.manage')
+  @Perm('menu.edit')
   updateOffer(@Param('id') id: string, @Body(new ZodPipe(offerSchema)) b: OfferInput, @CurrentStaff() s: StaffPrincipal) {
     return this.menu.updateOffer(id, b, s);
   }
@@ -400,7 +423,7 @@ export class MenuController {
   @Delete('admin/offers/:id')
   @HttpCode(204)
   @UseGuards(StaffGuard)
-  @Perm('menu.manage')
+  @Perm('menu.edit')
   deleteOffer(@Param('id') id: string, @CurrentStaff() s: StaffPrincipal) {
     return this.menu.deleteOffer(id, s);
   }

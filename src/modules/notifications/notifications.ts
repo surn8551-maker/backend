@@ -1,15 +1,24 @@
 import { Global, HttpException, Inject, Injectable, Logger, Module } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
+import nodemailer, { type Transporter } from 'nodemailer';
 import { formatINR, toWaId } from '../../shared';
 import { config } from '../../config';
 import { appError } from '../../common/errors';
 import { ConnectionService } from '../marketing/connection.service';
 import { MarketingModule } from '../marketing/marketing.module';
+import {
+  otpEmailTemplate,
+  ownerPaymentAlertEmailTemplate,
+  paidOrderEmailTemplate,
+  refundEmailTemplate,
+  type EmailContent,
+} from './email-templates';
 
 /**
  * WhatsApp delivery port.
  * - "console": development logger
  * - "connection": reuses the encrypted WhatsAppConnection (InHouseProvider / MetaCloudProvider)
+ * - "disabled": production-safe mode while WhatsApp is postponed (blocks OTP with 503)
  */
 export interface WhatsAppProvider {
   sendOtp(phone: string, code: string, clientRef?: string): Promise<void>;
@@ -72,11 +81,25 @@ export class ConnectionWhatsAppProvider implements WhatsAppProvider {
 }
 
 export const WHATSAPP = Symbol('WHATSAPP');
+export const EMAIL_TRANSPORT = Symbol('EMAIL_TRANSPORT');
+
+export interface MailSender {
+  sendMail(opts: { from: string; to: string; subject: string; text: string; html: string }): Promise<unknown>;
+}
+
+function maskEmail(email: string): string {
+  const [local, domain] = email.split('@');
+  if (!local || !domain) return '***';
+  return `${local.slice(0, 1)}***@${domain}`;
+}
 
 @Injectable()
 export class NotificationsService {
   private readonly log = new Logger('Notifications');
-  constructor(@Inject(WHATSAPP) private readonly wa: WhatsAppProvider) {}
+  constructor(
+    @Inject(WHATSAPP) private readonly wa: WhatsAppProvider,
+    @Inject(EMAIL_TRANSPORT) private readonly mailer: MailSender | null = null,
+  ) {}
 
   /** OTP delivery failure must surface to the user (they cannot proceed). */
   async sendOtp(phone: string, code: string, clientRef?: string): Promise<void> {
@@ -87,6 +110,68 @@ export class NotificationsService {
       this.log.error(`OTP send failed for ******${phone.slice(-4)}: ${(e as Error).message}`);
       throw appError(503, 'OTP_SEND_FAILED', 'Could not send the code right now. Please try again shortly.');
     }
+  }
+
+  /** Email OTP delivery: fails closed when SMTP is disabled or delivery fails; never logs OTP or credentials. */
+  async sendEmailOtp(email: string, code: string, expiresMinutes = 5, shopName = 'Lakhan Food Corner'): Promise<void> {
+    if (!this.mailer) {
+      this.log.warn(`Blocked email OTP for ${maskEmail(email)} because SMTP_ENABLED=false`);
+      throw appError(503, 'EMAIL_DISABLED', 'Email verification is temporarily unavailable.');
+    }
+    const content = otpEmailTemplate({ shopName, code, expiresMinutes });
+    try {
+      await this.sendEmail(email, content);
+    } catch (e) {
+      this.log.error(`Email OTP send failed for ${maskEmail(email)}: ${(e as Error).message}`);
+      throw appError(503, 'EMAIL_OTP_SEND_FAILED', 'Could not send the verification email right now. Please try again shortly.');
+    }
+  }
+
+  async sendPaidOrderEmail(
+    email: string,
+    args: { shopName?: string; branchName: string; orderNo: number; invoiceNumber: string; totalPaise: number; billToken: string; items: { name: string; qty: number }[] },
+  ): Promise<void> {
+    const billUrl = `${config.CUSTOMER_ORIGIN}/bill/${args.billToken}`;
+    const content = paidOrderEmailTemplate({
+      shopName: args.shopName ?? 'Lakhan Food Corner',
+      branchName: args.branchName,
+      orderNo: args.orderNo,
+      invoiceNumber: args.invoiceNumber,
+      totalPaise: args.totalPaise,
+      billUrl,
+      items: args.items,
+    });
+    await this.safeEmail(email, content);
+  }
+
+  async sendRefundEmail(
+    email: string,
+    args: { shopName?: string; branchName: string; orderNo: number; totalPaise: number; reason?: string | null },
+  ): Promise<void> {
+    const content = refundEmailTemplate({
+      shopName: args.shopName ?? 'Lakhan Food Corner',
+      branchName: args.branchName,
+      orderNo: args.orderNo,
+      totalPaise: args.totalPaise,
+      reason: args.reason,
+    });
+    await this.safeEmail(email, content);
+  }
+
+  async sendOwnerPaymentAlert(
+    email: string,
+    args: { shopName?: string; branchName: string; orderNo: number; invoiceNumber: string; totalPaise: number; paymentMethod: string; orderType: string },
+  ): Promise<void> {
+    const content = ownerPaymentAlertEmailTemplate({
+      shopName: args.shopName ?? 'Lakhan Food Corner',
+      branchName: args.branchName,
+      orderNo: args.orderNo,
+      invoiceNumber: args.invoiceNumber,
+      totalPaise: args.totalPaise,
+      paymentMethod: args.paymentMethod,
+      orderType: args.orderType,
+    });
+    await this.safeEmail(email, content);
   }
 
   /** Bill/ready messages are best-effort: the order is already valid; failures are logged, not thrown. */
@@ -106,6 +191,21 @@ export class NotificationsService {
 
   async sendRefund(phone: string, args: { orderNo: number; totalPaise: number }) {
     await this.safe(phone, `Order #${args.orderNo}: ${formatINR(args.totalPaise)} has been refunded. Sorry for the inconvenience.`);
+  }
+
+  private async sendEmail(to: string, content: EmailContent): Promise<void> {
+    if (!this.mailer) return;
+    const from = config.SMTP_FROM ?? (config.SMTP_USER ? `Lakhan Food Corner <${config.SMTP_USER}>` : 'no-reply@localhost');
+    await this.mailer.sendMail({ from, to, subject: content.subject, text: content.text, html: content.html });
+  }
+
+  private async safeEmail(to: string, content: EmailContent): Promise<void> {
+    if (!this.mailer) return;
+    try {
+      await this.sendEmail(to, content);
+    } catch (e) {
+      this.log.error(`Email send failed for ${maskEmail(to)}: ${(e as Error).message}`);
+    }
   }
 
   private async safe(phone: string, text: string) {
@@ -133,6 +233,18 @@ export class NotificationsService {
           case 'console':
             return new ConsoleWhatsAppProvider();
         }
+      },
+    },
+    {
+      provide: EMAIL_TRANSPORT,
+      useFactory: (): Transporter | null => {
+        if (!config.SMTP_ENABLED || !config.SMTP_USER || !config.SMTP_PASS) return null;
+        return nodemailer.createTransport({
+          host: config.SMTP_HOST,
+          port: config.SMTP_PORT,
+          secure: config.SMTP_SECURE,
+          auth: { user: config.SMTP_USER, pass: config.SMTP_PASS },
+        });
       },
     },
     NotificationsService,

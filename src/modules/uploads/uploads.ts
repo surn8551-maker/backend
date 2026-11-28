@@ -140,7 +140,7 @@ export class UploadsController {
   /** Admin uploads a menu photo; returns the URL to store on the item. */
   @Post('admin/uploads/image')
   @UseGuards(StaffGuard)
-  @Perm('menu.manage')
+  @Perm('menu.edit')
   @UseInterceptors(FileInterceptor('file', { storage: memoryStorage(), limits: { fileSize: MAX_IMAGE_BYTES, files: 1 } }))
   async upload(@UploadedFile() file: Express.Multer.File | undefined, @CurrentStaff() s: StaffPrincipal) {
     const url = await this.uploads.saveImage(file);
