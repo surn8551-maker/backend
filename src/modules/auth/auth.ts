@@ -63,17 +63,20 @@ export class CustomerAuthService {
       throw appError(429, 'OTP_LIMIT', 'Too many codes requested. Please try again in 10 minutes.', { retryAfterSeconds: 600 });
     }
     const code = String(randomInt(0, 1_000_000)).padStart(6, '0');
+    const demoOtp = config.DEMO_OTP_PHONES.includes(phone);
     // Invalidate older codes so only the newest one works.
     await this.prisma.otpChallenge.updateMany({ where: { phone, consumedAt: null }, data: { consumedAt: new Date() } });
     const ch = await this.prisma.otpChallenge.create({
       data: { phone, ip, codeHash: this.hash(phone, code), expiresAt: new Date(Date.now() + OTP_TTL_S * 1000) },
     });
-    await this.notify.sendOtp(phone, code, `otp_${ch.id}`);
+    if (!demoOtp) {
+      await this.notify.sendOtp(phone, code, `otp_${ch.id}`);
+    }
     return {
       sent: true,
       expiresInSeconds: OTP_TTL_S,
       resendAfterSeconds: OTP_RESEND_S,
-      ...(config.OTP_DEV_ECHO ? { devCode: code } : {}),
+      ...(config.OTP_DEV_ECHO || demoOtp ? { devCode: code } : {}),
     };
   }
 

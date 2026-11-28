@@ -24,6 +24,18 @@ const bool = z
   .default('false')
   .transform((v) => v === 'true');
 
+const phoneAllowlist = z
+  .string()
+  .optional()
+  .default('')
+  .transform((raw) =>
+    raw
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean),
+  )
+  .refine((phones) => phones.every((p) => /^[6-9]\d{9}$/.test(p)), 'must be comma-separated 10-digit Indian mobile numbers');
+
 function isHttpUrl(rawUrl: string): boolean {
   try {
     const p = new URL(rawUrl).protocol;
@@ -58,6 +70,7 @@ const schema = z
     WHATSAPP_OTP_TEMPLATE: z.string().trim().min(1).optional(),
     WHATSAPP_OTP_LANGUAGE: z.string().trim().min(1).default('en'),
     OTP_DEV_ECHO: bool,
+    DEMO_OTP_PHONES: phoneAllowlist,
     SMTP_ENABLED: bool,
     SMTP_HOST: z.string().trim().min(1).default('smtp.gmail.com'),
     SMTP_PORT: z.coerce.number().int().min(1).max(65535).default(465),
