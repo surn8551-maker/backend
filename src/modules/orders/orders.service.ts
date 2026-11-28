@@ -342,6 +342,41 @@ export class OrdersService {
   }
 
   /**
+   * Demo-only simulated payment confirmation.
+   * Verifies demo customer ownership, amount, and unpaid status without creating invoices,
+   * incrementing tax counters, triggering printer jobs, or sending real customer notifications.
+   */
+  async confirmDemoPayment(orderId: string, customerId: string, amountPaise: number): Promise<OrderDto> {
+    const order = await this.prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM "Order" WHERE id = ${orderId} FOR UPDATE`;
+      const o = await tx.order.findUnique({ where: { id: orderId }, include: { customer: { select: { phone: true } } } });
+      if (!o || o.customerId !== customerId) throw notFound('Order');
+      if (!o.customer.phone.startsWith('demo:')) {
+        throw appError(403, 'FORBIDDEN', 'Simulated payment is only allowed for demo orders');
+      }
+      if (o.status === 'CANCELLED') throw appError(409, 'ORDER_NOT_PAYABLE', 'This order was cancelled');
+      if (o.paymentStatus === 'PAID') throw appError(409, 'ORDER_ALREADY_PAID', 'This order is already paid');
+      if (amountPaise !== o.totalPaise) throw appError(400, 'AMOUNT_MISMATCH', 'Paid amount does not match the bill total');
+      const prior = await tx.payment.findUnique({
+        where: { provider_providerRef: { provider: 'demo', providerRef: `demo_${orderId}` } },
+      });
+      if (prior) throw appError(409, 'ORDER_ALREADY_PAID', 'This order is already paid');
+
+      await tx.payment.create({
+        data: { orderId, provider: 'demo', providerRef: `demo_${orderId}`, method: 'ONLINE', amountPaise: o.totalPaise, recordedBy: null },
+      });
+      const now = new Date();
+      await tx.orderEvent.create({ data: { orderId, from: o.status, to: 'COMPLETED', actorId: null, note: 'demo paid (demo:ONLINE)' } });
+      return tx.order.update({
+        where: { id: orderId },
+        data: { paymentStatus: 'PAID', paidAt: now, status: 'COMPLETED', completedAt: now },
+        include: orderInclude,
+      });
+    });
+    return toOrderDto(order);
+  }
+
+  /**
    * The shop's printer device claims a new order; only the first claim succeeds, so each order prints once.
    * Only orders paid recently qualify, so a tablet that was off does not flood the printer with stale
    * tickets when it comes back (those can be printed manually with the Print button).
@@ -351,6 +386,7 @@ export class OrdersService {
       where: {
         id: orderId,
         ...branchWhere(branchIds),
+        customer: { phone: { not: { startsWith: 'demo:' } } },
         printedAt: null,
         paymentStatus: 'PAID',
         paidAt: { gte: new Date(Date.now() - AUTO_PRINT_WINDOW_MS) },

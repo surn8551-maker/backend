@@ -1,4 +1,4 @@
-import { Body, Controller, Get, HttpCode, Module, Param, Patch, Post, Query, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, Headers, HttpCode, Module, Param, Patch, Post, Query, UseGuards } from '@nestjs/common';
 import { Throttle } from '@nestjs/throttler';
 import {
   createOrderSchema,
@@ -14,8 +14,12 @@ import { z } from 'zod';
 import { branchScopeList, CurrentCustomer, CurrentStaff, CustomerGuard, Perm, StaffGuard, type CustomerPrincipal, type StaffPrincipal } from '../../common/auth';
 import { ZodPipe } from '../../common/zod.pipe';
 import { appError } from '../../common/errors';
-import { config } from '../../config';
+import { config, isAuthorizedDemoKey } from '../../config';
 import { OrdersService } from './orders.service';
+
+const demoPaySchema = z.object({
+  amountPaise: z.number().int().positive(),
+});
 
 /** Customer-facing order endpoints. */
 @Controller('orders')
@@ -78,6 +82,21 @@ export class PaymentsController {
       amountPaise: order.totalPaise,
       recordedBy: null,
     });
+  }
+
+  @Post('demo/:orderId/complete')
+  @HttpCode(200)
+  @UseGuards(CustomerGuard)
+  async demoComplete(
+    @Param('orderId') orderId: string,
+    @Body(new ZodPipe(demoPaySchema)) body: z.infer<typeof demoPaySchema>,
+    @CurrentCustomer() c: CustomerPrincipal,
+    @Headers('x-lfc-demo-key') demoKey?: string,
+  ) {
+    if (!isAuthorizedDemoKey(demoKey)) {
+      throw appError(403, 'FORBIDDEN', 'Simulated payment is only available for demo orders');
+    }
+    return this.orders.confirmDemoPayment(orderId, c.id, body.amountPaise);
   }
 }
 

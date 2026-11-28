@@ -32,22 +32,13 @@ import {
 import { appError } from '../../common/errors';
 import { ZodPipe } from '../../common/zod.pipe';
 import { verifyPassword } from '../../common/password';
-import { config } from '../../config';
+import { config, isAuthorizedDemoKey } from '../../config';
 
 const OTP_TTL_S = 300;
 const OTP_RESEND_S = 30;
 const OTP_MAX_ATTEMPTS = 5;
 const OTP_PER_PHONE_10MIN = 3;
 const OTP_PER_IP_10MIN = 15;
-
-const isAuthorizedDemo = (demoKey?: string): boolean => {
-  if (!config.DEMO_OTP_ENABLED) return false;
-  if (!config.DEMO_OTP_KEY) return config.NODE_ENV !== 'production';
-  if (!demoKey) return false;
-  const a = Buffer.from(demoKey);
-  const b = Buffer.from(config.DEMO_OTP_KEY);
-  return a.length === b.length && timingSafeEqual(a, b);
-};
 
 @Injectable()
 export class CustomerAuthService {
@@ -58,7 +49,7 @@ export class CustomerAuthService {
   }
 
   async requestOtp(phone: string, ip: string, demoKey?: string) {
-    const demoMode = isAuthorizedDemo(demoKey);
+    const demoMode = isAuthorizedDemoKey(demoKey);
     const allowlistedDemo = !demoMode && config.DEMO_OTP_PHONES.includes(phone);
     const challengeKey = demoMode ? `demo:${phone}` : phone;
     const since = new Date(Date.now() - 10 * 60_000);
@@ -92,7 +83,7 @@ export class CustomerAuthService {
   }
 
   async verifyOtp(input: z.infer<typeof verifyOtpSchema>, demoKey?: string) {
-    const demoMode = isAuthorizedDemo(demoKey);
+    const demoMode = isAuthorizedDemoKey(demoKey);
     const key = demoMode ? `demo:${input.phone}` : input.phone;
     const ch = await this.prisma.otpChallenge.findFirst({
       where: { phone: key, consumedAt: null, expiresAt: { gt: new Date() } },

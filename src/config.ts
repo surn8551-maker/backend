@@ -1,4 +1,5 @@
 import path from 'path';
+import { timingSafeEqual } from 'node:crypto';
 import { z } from 'zod';
 
 // Load .env when present (Node >= 21.7). Real environments set variables directly.
@@ -141,3 +142,13 @@ if (!parsed.success) {
 
 export const config = parsed.data;
 export type AppConfig = typeof config;
+
+/** Timing-safe check for server-side demo proxy requests when DEMO_OTP_ENABLED=true. */
+export function isAuthorizedDemoKey(demoKey?: string): boolean {
+  if (!config.DEMO_OTP_ENABLED) return false;
+  if (!config.DEMO_OTP_KEY) return config.NODE_ENV !== 'production';
+  if (!demoKey) return false;
+  const a = Buffer.from(demoKey);
+  const b = Buffer.from(config.DEMO_OTP_KEY);
+  return a.length === b.length && timingSafeEqual(a, b);
+}

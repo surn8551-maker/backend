@@ -25,12 +25,14 @@ export class AnalyticsService {
     const { gte, lte } = istRange(from, to);
     const at = branchIds?.length ? Prisma.sql`AND "branchId" IN (${Prisma.join(branchIds)})` : Prisma.empty;
     const atO = branchIds?.length ? Prisma.sql`AND o."branchId" IN (${Prisma.join(branchIds)})` : Prisma.empty;
+    const nonDemo = Prisma.sql`AND NOT EXISTS (SELECT 1 FROM "Customer" c WHERE c.id = "Order"."customerId" AND c.phone LIKE 'demo:%')`;
+    const nonDemoO = Prisma.sql`AND NOT EXISTS (SELECT 1 FROM "Customer" c WHERE c.id = o."customerId" AND c.phone LIKE 'demo:%')`;
     const [o] = await this.prisma.$queryRaw<{ orders: bigint; sales: bigint | null }[]>`
       SELECT count(*) AS orders, sum("totalPaise") AS sales
-      FROM "Order" WHERE "paymentStatus" = 'PAID' AND "paidAt" BETWEEN ${gte} AND ${lte} ${at}`;
+      FROM "Order" WHERE "paymentStatus" = 'PAID' AND "paidAt" BETWEEN ${gte} AND ${lte} ${at} ${nonDemo}`;
     const [i] = await this.prisma.$queryRaw<{ items: bigint | null }[]>`
       SELECT sum(oi.qty) AS items FROM "OrderItem" oi JOIN "Order" o ON o.id = oi."orderId"
-      WHERE o."paymentStatus" = 'PAID' AND o."paidAt" BETWEEN ${gte} AND ${lte} ${atO}`;
+      WHERE o."paymentStatus" = 'PAID' AND o."paidAt" BETWEEN ${gte} AND ${lte} ${atO} ${nonDemoO}`;
     const orders = n(o?.orders);
     const sales = n(o?.sales);
     return { orders, salesPaise: sales, itemsSold: n(i?.items), avgOrderPaise: orders ? Math.round(sales / orders) : 0 };
@@ -40,19 +42,21 @@ export class AnalyticsService {
     const { gte, lte } = istRange(from, to);
     const at = branchIds?.length ? Prisma.sql`AND "branchId" IN (${Prisma.join(branchIds)})` : Prisma.empty;
     const atO = branchIds?.length ? Prisma.sql`AND o."branchId" IN (${Prisma.join(branchIds)})` : Prisma.empty;
+    const nonDemo = Prisma.sql`AND NOT EXISTS (SELECT 1 FROM "Customer" c WHERE c.id = "Order"."customerId" AND c.phone LIKE 'demo:%')`;
+    const nonDemoO = Prisma.sql`AND NOT EXISTS (SELECT 1 FROM "Customer" c WHERE c.id = o."customerId" AND c.phone LIKE 'demo:%')`;
     const days = dateRange(from, to).length;
     const bucket: AnalyticsDto['bucket'] = days <= 92 ? 'day' : 'month';
     const fmt = bucket === 'day' ? 'YYYY-MM-DD' : 'YYYY-MM';
     const prevTo = addDays(from, -1);
     const prevFrom = addDays(from, -days);
-    const paid = Prisma.sql`o."paymentStatus" = 'PAID' AND o."paidAt" BETWEEN ${gte} AND ${lte} ${atO}`;
+    const paid = Prisma.sql`o."paymentStatus" = 'PAID' AND o."paidAt" BETWEEN ${gte} AND ${lte} ${atO} ${nonDemoO}`;
 
     const [totals, previous, seriesOrders, seriesItems, products, hours, weekdays, types, bills, menu] = await Promise.all([
       this.totals(from, to, branchIds),
       this.totals(prevFrom, prevTo, branchIds),
       this.prisma.$queryRaw<{ k: string; orders: bigint; sales: bigint }[]>`
         SELECT to_char(${LOCAL_PAID}, ${fmt}) AS k, count(*) AS orders, sum("totalPaise") AS sales
-        FROM "Order" WHERE "paymentStatus" = 'PAID' AND "paidAt" BETWEEN ${gte} AND ${lte} ${at} GROUP BY k`,
+        FROM "Order" WHERE "paymentStatus" = 'PAID' AND "paidAt" BETWEEN ${gte} AND ${lte} ${at} ${nonDemo} GROUP BY k`,
       this.prisma.$queryRaw<{ k: string; items: bigint }[]>`
         SELECT to_char(${LOCAL_PAID_O}, ${fmt}) AS k, sum(oi.qty) AS items
         FROM "OrderItem" oi JOIN "Order" o ON o.id = oi."orderId" WHERE ${paid} GROUP BY k`,
@@ -68,12 +72,12 @@ export class AnalyticsService {
         ORDER BY qty DESC, sales DESC`,
       this.prisma.$queryRaw<{ h: number; orders: bigint }[]>`
         SELECT extract(hour FROM ${LOCAL_PAID})::int AS h, count(*) AS orders
-        FROM "Order" WHERE "paymentStatus" = 'PAID' AND "paidAt" BETWEEN ${gte} AND ${lte} ${at} GROUP BY h`,
+        FROM "Order" WHERE "paymentStatus" = 'PAID' AND "paidAt" BETWEEN ${gte} AND ${lte} ${at} ${nonDemo} GROUP BY h`,
       this.prisma.$queryRaw<{ d: number; orders: bigint }[]>`
         SELECT extract(dow FROM ${LOCAL_PAID})::int AS d, count(*) AS orders
-        FROM "Order" WHERE "paymentStatus" = 'PAID' AND "paidAt" BETWEEN ${gte} AND ${lte} ${at} GROUP BY d`,
-      this.prisma.order.groupBy({ by: ['type'], where: { paymentStatus: 'PAID', paidAt: { gte, lte }, ...branchWhere(branchIds) }, _count: { _all: true } }),
-      this.prisma.order.groupBy({ by: ['billType'], where: { paymentStatus: 'PAID', paidAt: { gte, lte }, ...branchWhere(branchIds) }, _count: { _all: true } }),
+        FROM "Order" WHERE "paymentStatus" = 'PAID' AND "paidAt" BETWEEN ${gte} AND ${lte} ${at} ${nonDemo} GROUP BY d`,
+      this.prisma.order.groupBy({ by: ['type'], where: { paymentStatus: 'PAID', paidAt: { gte, lte }, customer: { phone: { not: { startsWith: 'demo:' } } }, ...branchWhere(branchIds) }, _count: { _all: true } }),
+      this.prisma.order.groupBy({ by: ['billType'], where: { paymentStatus: 'PAID', paidAt: { gte, lte }, customer: { phone: { not: { startsWith: 'demo:' } } }, ...branchWhere(branchIds) }, _count: { _all: true } }),
       this.prisma.menuItem.findMany({ where: { deletedAt: null, category: { deletedAt: null } }, select: { id: true, name: true, category: { select: { name: true } } } }),
     ]);
 

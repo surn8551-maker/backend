@@ -10,6 +10,7 @@ vi.mock('../../config', () => ({
     JWT_CUSTOMER_SECRET: 'test-customer-secret-that-is-at-least-32-chars',
     JWT_STAFF_SECRET: 'test-staff-secret-that-is-at-least-32-chars-long',
   },
+  isAuthorizedDemoKey: (k?: string) => k === 'demo-access-key-at-least-16-chars',
 }));
 
 import { CustomerAuthService } from './auth';
