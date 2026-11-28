@@ -51,17 +51,16 @@ const itemDto = (i: MenuItem): MenuItemDto => ({
   sortOrder: i.sortOrder,
 });
 
-/** Live-able offers for a branch: its own plus those for every branch. */
-export const offersAt = (branchId: string) => ({ active: true, OR: [{ branchId: null }, { branchId }] });
+/** Live-able offers strictly assigned to this branch. */
+export const offersAt = (branchId: string) => ({ active: true, branchId });
 
-/** The item as sold at a branch: its own price (if set) and its own availability. */
+/** The item as sold at its assigned branch: its own price and availability (or branch override if present). */
 export function atBranch<T extends { pricePaise: number; available: boolean }>(
   item: T,
-  branch: { isMain: boolean },
+  _branch: { isMain: boolean },
   own?: { pricePaise: number | null; available: boolean } | null,
 ): T {
-  if (branch.isMain) return item;
-  return { ...item, pricePaise: own?.pricePaise ?? item.pricePaise, available: own?.available ?? true };
+  return { ...item, pricePaise: own?.pricePaise ?? item.pricePaise, available: own?.available ?? item.available };
 }
 
 const offerDto = (o: Offer): OfferDto => ({
@@ -103,17 +102,19 @@ export class MenuService {
     const rules = offers.map(toOfferRule);
     const own = new Map(overrides.map((o) => [o.menuItemId, o]));
     const now = new Date();
-    return cats.map((c) => ({
-      ...this.catDto(c),
-      items: c.items
-        .filter((base) => base.branchId === null || base.branchId === branch.id)
-        .map((base) => {
-          const i = atBranch(base, branch, own.get(base.id));
-        const best = bestOffer({ menuItemId: i.id, categoryId: i.categoryId, unitPricePaise: i.pricePaise }, rules, now);
-        const on = best !== null && best.discountPerUnitPaise > 0;
-        return { ...itemDto(i), mainPricePaise: i.pricePaise === base.pricePaise && own.get(base.id)?.pricePaise == null ? null : base.pricePaise, offerPricePaise: on ? i.pricePaise - best.discountPerUnitPaise : null, offerName: on ? best.offer.name : null };
-      }),
-    }));
+    return cats
+      .map((c) => ({
+        ...this.catDto(c),
+        items: c.items
+          .filter((base) => base.branchId === branch.id)
+          .map((base) => {
+            const i = atBranch(base, branch, own.get(base.id));
+            const best = bestOffer({ menuItemId: i.id, categoryId: i.categoryId, unitPricePaise: i.pricePaise }, rules, now);
+            const on = best !== null && best.discountPerUnitPaise > 0;
+            return { ...itemDto(i), mainPricePaise: null, offerPricePaise: on ? i.pricePaise - best.discountPerUnitPaise : null, offerName: on ? best.offer.name : null };
+          }),
+      }))
+      .filter((c) => c.items.length > 0);
   }
 
   /** Public menu: active categories, all non-deleted items (sold-out items are shown as unavailable). */
@@ -126,6 +127,11 @@ export class MenuService {
   async adminMenu(branchId?: string): Promise<CategoryDto[]> {
     const branch = branchId ? await this.branches.get(branchId) : await this.branches.main();
     return this.priced(await this.loadCategories(false), branch);
+  }
+
+  async listCategories(): Promise<Omit<CategoryDto, 'items'>[]> {
+    const cats = await this.prisma.category.findMany({ where: { deletedAt: null }, orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }] });
+    return cats.map((c) => this.catDto(c));
   }
 
   private catDto(c: Category): Omit<CategoryDto, 'items'> {
@@ -253,7 +259,7 @@ export class MenuService {
   }
 
   async listOffers(branchIds?: string[]): Promise<OfferDto[]> {
-    const where = branchIds ? { OR: [{ branchId: null }, { branchId: { in: branchIds } }] } : {};
+    const where = branchIds ? { branchId: { in: branchIds } } : {};
     return (await this.prisma.offer.findMany({ where, orderBy: { createdAt: 'desc' } })).map(offerDto);
   }
 
@@ -335,6 +341,13 @@ export class MenuController {
   @Perm('menu.manage')
   adminMenu(@Query('branchId') branchId: string | undefined, @CurrentStaff() s: StaffPrincipal) {
     return this.menu.adminMenu(this.resolveStaffBranch(s, branchId));
+  }
+
+  @Get('admin/categories')
+  @UseGuards(StaffGuard)
+  @Perm('menu.edit')
+  categories() {
+    return this.menu.listCategories();
   }
 
   @Post('admin/categories')

@@ -1,17 +1,18 @@
 import { describe, expect, it, vi } from 'vitest';
-import { MenuService } from './menu';
+import { MenuService, offersAt } from './menu';
+import { EmployeesService } from '../staff/employees';
 import type { StaffPrincipal } from '../../common/auth';
 
-const branch1 = { id: 'b1', code: 'BR1', name: 'Branch 1', isMain: false };
-const branch2 = { id: 'b2', code: 'BR2', name: 'Branch 2', isMain: false };
+const lfcBranch = { id: 'main', code: 'LFC', name: 'Main branch', isMain: true, active: true };
+const kukatpallyBranch = { id: 'b-121', code: '121', name: 'Kukatpally', isMain: false, active: true };
 
-const manager1: StaffPrincipal = {
-  id: 'm1',
-  name: 'Manager 1',
+const manager121: StaffPrincipal = {
+  id: 'm-121',
+  name: 'Kukatpally Manager',
   role: 'MANAGER',
-  username: 'mgr1',
-  branch: branch1,
-  branches: [branch1],
+  username: 'mgr121',
+  branch: kukatpallyBranch,
+  branches: [kukatpallyBranch],
 };
 
 const owner: StaffPrincipal = {
@@ -26,17 +27,28 @@ const owner: StaffPrincipal = {
 function makeMenuService() {
   const items = new Map<string, any>([
     ['shared-1', { id: 'shared-1', categoryId: 'c1', branchId: null, name: 'Shared Dosa', description: '', pricePaise: 10000, isVeg: true, available: true, imageUrl: null, sortOrder: 0, deletedAt: null }],
-    ['b2-only', { id: 'b2-only', categoryId: 'c1', branchId: 'b2', name: 'B2 Special', description: '', pricePaise: 15000, isVeg: true, available: true, imageUrl: null, sortOrder: 1, deletedAt: null }],
+    ['lfc-only', { id: 'lfc-only', categoryId: 'c1', branchId: 'main', name: 'LFC Special', description: '', pricePaise: 14000, isVeg: true, available: true, imageUrl: null, sortOrder: 1, deletedAt: null }],
+    ['b121-only', { id: 'b121-only', categoryId: 'c2', branchId: 'b-121', name: 'Kukatpally Biryani', description: '', pricePaise: 22000, isVeg: false, available: true, imageUrl: null, sortOrder: 2, deletedAt: null }],
   ]);
 
+  const categories = [
+    { id: 'c1', name: 'Main Starters', sortOrder: 0, active: true, deletedAt: null, items: [items.get('shared-1'), items.get('lfc-only')] },
+    { id: 'c2', name: 'Biryani', sortOrder: 1, active: true, deletedAt: null, items: [items.get('b121-only')] },
+  ];
+
   const prisma: any = {
-    category: { findFirst: vi.fn(async ({ where }: any) => (where.id === 'c1' ? { id: 'c1', name: 'Dosa', active: true, deletedAt: null } : null)) },
+    category: {
+      findFirst: vi.fn(async ({ where }: any) => (where.id === 'c1' ? { id: 'c1', name: 'Main Starters', active: true, deletedAt: null } : null)),
+      findMany: vi.fn(async () => categories),
+    },
     menuItem: {
       findFirst: vi.fn(async ({ where }: any) => items.get(where.id) ?? null),
       create: vi.fn(async ({ data }: any) => ({ id: 'new-item', ...data })),
       update: vi.fn(async ({ where, data }: any) => ({ ...items.get(where.id), ...data })),
     },
+    branchMenuItem: { findMany: vi.fn(async () => []) },
     offer: {
+      findMany: vi.fn(async () => []),
       findUnique: vi.fn(async ({ where }: any) =>
         where.id === 'global-offer'
           ? { id: 'global-offer', branchId: null, name: 'Global', type: 'PERCENT', value: 10, itemId: null, categoryId: null, startsAt: null, endsAt: null, active: true, createdAt: new Date() }
@@ -46,45 +58,84 @@ function makeMenuService() {
       updateMany: vi.fn(async () => ({ count: 0 })),
     },
   };
-  const branches: any = { get: vi.fn(async (id: string) => (id === 'b1' ? branch1 : branch2)), main: vi.fn(async () => ({ id: 'main', code: 'LFC', isMain: true })) };
+  const branches: any = {
+    get: vi.fn(async (id: string) => (id === 'b-121' ? kukatpallyBranch : lfcBranch)),
+    byCode: vi.fn(async (code?: string) => (code === '121' ? kukatpallyBranch : lfcBranch)),
+    main: vi.fn(async () => lfcBranch),
+  };
   const audit: any = { log: vi.fn(async () => undefined) };
   const uploads: any = { removeIfOwned: vi.fn(async () => undefined) };
-  return { svc: new MenuService(prisma, audit, branches, uploads), prisma };
+  return { svc: new MenuService(prisma, audit, uploads, branches), prisma };
 }
 
-describe('MenuService branch-isolation security', () => {
+describe('Strict branch-data isolation (LFC vs Kukatpally 121)', () => {
   const baseInput = { categoryId: 'c1', name: 'Test', description: '', pricePaise: 12000, isVeg: true, available: true, imageUrl: '', sortOrder: 0 };
+
+  it('does not inherit LFC items, shared items, or empty categories in Kukatpally (121) public or admin menus', async () => {
+    const { svc } = makeMenuService();
+    const kukatpallyPublic = await svc.publicMenu('121');
+    expect(kukatpallyPublic.categories.map((c) => c.name)).toEqual(['Biryani']);
+    expect(kukatpallyPublic.categories[0]!.items.map((i) => i.name)).toEqual(['Kukatpally Biryani']);
+
+    const lfcPublic = await svc.publicMenu('LFC');
+    expect(lfcPublic.categories.map((c) => c.name)).toEqual(['Main Starters']);
+    expect(lfcPublic.categories[0]!.items.map((i) => i.name)).toEqual(['LFC Special']);
+
+    const kukatpallyAdmin = await svc.adminMenu('b-121');
+    expect(kukatpallyAdmin.flatMap((c) => c.items).map((i) => i.name)).toEqual(['Kukatpally Biryani']);
+    expect(offersAt('b-121')).toEqual({ active: true, branchId: 'b-121' });
+  });
 
   it('forces MANAGER createItem to their assigned branch and blocks shared/cross-branch edits', async () => {
     const { svc, prisma } = makeMenuService();
-    const created = await svc.createItem({ ...baseInput, branchId: 'b2' }, manager1);
-    expect(created.branchId).toBe('b1');
-    expect(prisma.menuItem.create).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ branchId: 'b1' }) }));
+    const created = await svc.createItem({ ...baseInput, branchId: 'main' }, manager121);
+    expect(created.branchId).toBe('b-121');
+    expect(prisma.menuItem.create).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ branchId: 'b-121' }) }));
 
-    await expect(svc.updateItem('shared-1', baseInput, manager1)).rejects.toThrow(/shared menu items/);
-    await expect(svc.deleteItem('shared-1', manager1)).rejects.toThrow(/shared menu items/);
-    await expect(svc.updateItem('b2-only', baseInput, manager1)).rejects.toThrow(/do not have access/);
-    await expect(svc.deleteItem('b2-only', manager1)).rejects.toThrow(/do not have access/);
+    await expect(svc.updateItem('shared-1', baseInput, manager121)).rejects.toThrow(/shared menu items/);
+    await expect(svc.deleteItem('shared-1', manager121)).rejects.toThrow(/shared menu items/);
+    await expect(svc.updateItem('lfc-only', baseInput, manager121)).rejects.toThrow(/do not have access/);
+    await expect(svc.deleteItem('lfc-only', manager121)).rejects.toThrow(/do not have access/);
   });
 
   it('blocks MANAGER from changing price, availability, or offers on another branch exclusive item or global offers', async () => {
     const { svc } = makeMenuService();
-    await expect(svc.setBranchPrice('b2-only', 'b1', 9000, manager1.id)).rejects.toThrow(/another branch/);
-    await expect(svc.setAvailability('b2-only', false, 'b1')).rejects.toThrow(/another branch/);
+    await expect(svc.setBranchPrice('lfc-only', 'b-121', 9000, manager121.id)).rejects.toThrow(/another branch/);
+    await expect(svc.setAvailability('lfc-only', false, 'b-121')).rejects.toThrow(/another branch/);
     await expect(
-      svc.createOffer({ branchId: null, name: 'Global', type: 'PERCENT', value: 10, itemId: null, categoryId: null, startsAt: null, endsAt: null, active: true }, manager1),
+      svc.createOffer({ branchId: null, name: 'Global', type: 'PERCENT', value: 10, itemId: null, categoryId: null, startsAt: null, endsAt: null, active: true }, manager121),
     ).rejects.toThrow(/assigned branches/);
     await expect(
-      svc.createOffer({ branchId: 'b1', name: 'Cross', type: 'PERCENT', value: 10, itemId: 'b2-only', categoryId: null, startsAt: null, endsAt: null, active: true }, manager1),
+      svc.createOffer({ branchId: 'b-121', name: 'Cross', type: 'PERCENT', value: 10, itemId: 'lfc-only', categoryId: null, startsAt: null, endsAt: null, active: true }, manager121),
     ).rejects.toThrow(/another branch/);
-    await expect(svc.deleteOffer('global-offer', manager1)).rejects.toThrow(/all-branch offers/);
+    await expect(svc.deleteOffer('global-offer', manager121)).rejects.toThrow(/all-branch offers/);
   });
 
-  it('allows OWNER to edit shared items and create all-branch offers', async () => {
-    const { svc } = makeMenuService();
-    const updated = await svc.updateItem('shared-1', baseInput, owner);
-    expect(updated.branchId).toBeNull();
-    const offer = await svc.createOffer({ branchId: null, name: 'Global', type: 'PERCENT', value: 10, itemId: null, categoryId: null, startsAt: null, endsAt: null, active: true }, owner);
-    expect(offer.branchId).toBeNull();
+  it('scopes EmployeesService.list strictly by branch for MANAGER and supports branch filter for OWNER', async () => {
+    const allRows = [
+      { id: 'o1', name: 'Owner', phone: '', designation: '', role: 'OWNER', branchId: null, active: true, username: 'owner', email: null, passwordHash: 'x', joinDate: '2026-01-01', exitDate: null, salaryType: 'MONTHLY', monthlySalaryPaise: 0, dailyRatePaise: 0, branches: [] },
+      { id: 'c1', name: 'LFC Cashier', phone: '', designation: '', role: 'CASHIER', branchId: 'main', active: true, username: 'cashier', email: null, passwordHash: 'x', joinDate: '2026-01-01', exitDate: null, salaryType: 'MONTHLY', monthlySalaryPaise: 0, dailyRatePaise: 0, branches: [{ branchId: 'main' }] },
+      { id: 'm1', name: 'Kukatpally Manager', phone: '', designation: '', role: 'MANAGER', branchId: 'b-121', active: true, username: 'mgr121', email: null, passwordHash: 'x', joinDate: '2026-01-01', exitDate: null, salaryType: 'MONTHLY', monthlySalaryPaise: 0, dailyRatePaise: 0, branches: [{ branchId: 'b-121' }] },
+    ];
+    const prisma: any = {
+      employee: {
+        findMany: vi.fn(async ({ where }: any) => {
+          if (!where.OR) return allRows;
+          const ids = where.OR[0].branchId.in as string[];
+          return allRows.filter((e) => e.role !== 'OWNER' && ids.includes(e.branchId!));
+        }),
+      },
+    };
+    const empSvc = new EmployeesService(prisma, { log: vi.fn() } as any);
+
+    const mgrList = await empSvc.list(false, manager121);
+    expect(mgrList.map((e) => e.name)).toEqual(['Kukatpally Manager']);
+    await expect(empSvc.list(false, manager121, 'main')).rejects.toThrow(/do not have access/);
+
+    const ownerAll = await empSvc.list(false, owner);
+    expect(ownerAll.map((e) => e.name)).toEqual(['Owner', 'LFC Cashier', 'Kukatpally Manager']);
+
+    const owner121 = await empSvc.list(false, owner, 'b-121');
+    expect(owner121.map((e) => e.name)).toEqual(['Kukatpally Manager']);
   });
 });

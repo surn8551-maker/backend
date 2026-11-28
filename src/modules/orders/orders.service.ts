@@ -134,7 +134,7 @@ export class OrdersService {
     const byId = new Map(rows.map((r) => [r.id, r]));
     const unavailable = ids.filter((id) => {
       const r = byId.get(id);
-      return !r || r.deletedAt || !r.available || !r.category.active || r.category.deletedAt || (r.branchId !== null && r.branchId !== branch.id);
+      return !r || r.deletedAt || !r.available || !r.category.active || r.category.deletedAt || r.branchId !== branch.id;
     });
     if (unavailable.length) {
       throw appError(409, 'ITEMS_UNAVAILABLE', 'Some items in your cart are no longer available', { unavailableItemIds: unavailable });

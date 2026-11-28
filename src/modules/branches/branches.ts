@@ -256,7 +256,7 @@ export class CouponsService {
     const c = await tx.coupon.findUnique({ where: { code } });
     const now = new Date();
     const fail = (m: string) => appError(400, 'COUPON_INVALID', m, { fieldErrors: { couponCode: [m] } });
-    if (!c || !c.active || (c.branchId && c.branchId !== at.branchId) || (c.startsAt && c.startsAt > now)) throw fail('This coupon is not valid here');
+    if (!c || !c.active || c.branchId !== at.branchId || (c.startsAt && c.startsAt > now)) throw fail('This coupon is not valid here');
     if (c.endsAt && c.endsAt < now) throw fail('This coupon has expired');
     if (isItemCoupon(c) && !at.items.some((i) => couponCovers(c, i))) {
       const [items, cats] = await Promise.all([
@@ -275,7 +275,7 @@ export class CouponsService {
   }
 
   async list(branchIds?: string[]): Promise<CouponDto[]> {
-    const where: Prisma.CouponWhereInput = branchIds ? { OR: [{ branchId: null }, { branchId: { in: branchIds } }] } : {};
+    const where: Prisma.CouponWhereInput = branchIds ? { branchId: { in: branchIds } } : {};
     const [rows, uses] = await Promise.all([
       this.prisma.coupon.findMany({ where, orderBy: { createdAt: 'desc' } }),
       this.prisma.order.groupBy({ by: ['couponId'], where: { couponId: { not: null }, ...activeUse() }, _count: { _all: true } }),
@@ -312,7 +312,7 @@ export class CouponsService {
       this.prisma.menuItem.count({
         where: {
           id: { in: input.itemIds },
-          ...(actor.role !== 'OWNER' && input.branchId ? { OR: [{ branchId: null }, { branchId: input.branchId }] } : {}),
+          ...(actor.role !== 'OWNER' && input.branchId ? { branchId: input.branchId } : {}),
         },
       }),
       this.prisma.category.count({ where: { id: { in: input.categoryIds } } }),

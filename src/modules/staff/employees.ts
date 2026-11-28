@@ -121,9 +121,9 @@ export class EmployeesService {
     }
   }
 
-  async list(includeInactive: boolean, actor: StaffPrincipal): Promise<EmployeeDto[]> {
+  async list(includeInactive: boolean, actor: StaffPrincipal, requestedBranchId?: string): Promise<EmployeeDto[]> {
     const canSalary = hasPermission(actor.role, 'payroll.manage');
-    const branchIds = actor.role === 'OWNER' ? undefined : branchScopeList(actor);
+    const branchIds = actor.role === 'OWNER' ? (requestedBranchId ? [requestedBranchId] : undefined) : branchScopeList(actor, requestedBranchId);
     const rows = await this.prisma.employee.findMany({
       where: {
         ...(includeInactive ? {} : { active: true }),
@@ -241,8 +241,8 @@ export class EmployeesController {
   /** Lightweight list for pickers (attendance, leave) — any manager-level role, scoped to their branches. */
   @Get()
   @Perm('employees.manage', 'attendance.manage', 'leave.approve', 'payroll.manage')
-  list(@Query('includeInactive') includeInactive: string | undefined, @CurrentStaff() s: StaffPrincipal) {
-    return this.svc.list(includeInactive === 'true', s);
+  list(@Query('includeInactive') includeInactive: string | undefined, @Query('branchId') branchId: string | undefined, @CurrentStaff() s: StaffPrincipal) {
+    return this.svc.list(includeInactive === 'true', s, branchId);
   }
 
   @Get(':id')
