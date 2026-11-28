@@ -280,8 +280,11 @@ export class OrdersService {
     const order = await this.prisma.$transaction(async (tx) => {
       // Row lock: serialises concurrent confirmations for the same order.
       await tx.$queryRaw`SELECT id FROM "Order" WHERE id = ${orderId} FOR UPDATE`;
-      const o = await tx.order.findUnique({ where: { id: orderId }, include: { branch: true } });
+      const o = await tx.order.findUnique({ where: { id: orderId }, include: { branch: true, customer: { select: { phone: true } } } });
       if (!o) throw notFound('Order');
+      if (o.customer.phone.startsWith('demo:')) {
+        throw appError(403, 'DEMO_ORDER', 'Demo orders cannot process real payments or invoices');
+      }
       if (o.status === 'CANCELLED') throw appError(409, 'ORDER_NOT_PAYABLE', 'This order was cancelled');
       if (o.paymentStatus === 'PAID') throw appError(409, 'ORDER_ALREADY_PAID', 'This order is already paid');
       if (p.amountPaise !== o.totalPaise) throw appError(400, 'AMOUNT_MISMATCH', 'Paid amount does not match the bill total');
@@ -425,6 +428,7 @@ export class OrdersService {
           : undefined;
     const where: Prisma.OrderWhereInput = {
       ...branchWhere(branchIds),
+      customer: { phone: { not: { startsWith: 'demo:' } } },
       ...(q.status ? { status: q.status } : {}),
       ...(q.type ? { type: q.type } : {}),
       ...(q.billType ? { billType: q.billType } : {}),
@@ -453,7 +457,7 @@ export class OrdersService {
   async todaySummary(branchIds?: string[]): Promise<TodayCollectionSummary> {
     const today = toShopDate(new Date());
     const paidWindow = istRange(today, today);
-    const scope = branchWhere(branchIds);
+    const scope = { ...branchWhere(branchIds), customer: { phone: { not: { startsWith: 'demo:' } } } };
     const [paidAgg, refundedAgg, methodGroups] = await Promise.all([
       this.prisma.order.aggregate({
         where: { ...scope, paymentStatus: 'PAID', paidAt: paidWindow },
@@ -494,7 +498,7 @@ export class OrdersService {
   async kitchenQueue(branchIds?: string[]): Promise<OrderDto[]> {
     const today = toShopDate(new Date());
     const rows = await this.prisma.order.findMany({
-      where: { ...branchWhere(branchIds), paymentStatus: { in: ['PAID', 'REFUNDED'] }, paidAt: istRange(today, today) },
+      where: { ...branchWhere(branchIds), customer: { phone: { not: { startsWith: 'demo:' } } }, paymentStatus: { in: ['PAID', 'REFUNDED'] }, paidAt: istRange(today, today) },
       orderBy: { paidAt: 'desc' },
       take: 1000,
       include: orderInclude,
@@ -509,8 +513,11 @@ export class OrdersService {
   async refund(orderId: string, reason: string, actor: StaffPrincipal): Promise<OrderDto> {
     const updated = await this.prisma.$transaction(async (tx) => {
       await tx.$queryRaw`SELECT id FROM "Order" WHERE id = ${orderId} FOR UPDATE`;
-      const o = await tx.order.findUnique({ where: { id: orderId } });
+      const o = await tx.order.findUnique({ where: { id: orderId }, include: { customer: { select: { phone: true } } } });
       if (!o) throw notFound('Order');
+      if (o.customer.phone.startsWith('demo:')) {
+        throw appError(403, 'DEMO_ORDER', 'Demo orders cannot process real refunds');
+      }
       assertBranchAccess(actor, o.branchId);
       if (o.paymentStatus === 'REFUNDED') throw appError(409, 'ALREADY_REFUNDED', 'This order is already refunded');
       if (o.paymentStatus !== 'PAID') throw appError(409, 'NOT_PAID', 'Only paid orders can be refunded');
@@ -538,7 +545,7 @@ export class OrdersService {
   /** Orders placed in the last 3 hours whose payment is not confirmed yet (customer still paying, or paying cash). */
   async awaitingPayment(branchIds?: string[]): Promise<OrderDto[]> {
     const rows = await this.prisma.order.findMany({
-      where: { ...branchWhere(branchIds), status: 'PLACED', paymentStatus: 'UNPAID', createdAt: { gte: new Date(Date.now() - 3 * 3600_000) } },
+      where: { ...branchWhere(branchIds), customer: { phone: { not: { startsWith: 'demo:' } } }, status: 'PLACED', paymentStatus: 'UNPAID', createdAt: { gte: new Date(Date.now() - 3 * 3600_000) } },
       orderBy: { createdAt: 'desc' },
       take: 50,
       include: orderInclude,

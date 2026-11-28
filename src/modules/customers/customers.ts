@@ -55,7 +55,7 @@ export class CustomersController {
     const searchFilter: Prisma.CustomerWhereInput = q.q
       ? { OR: [{ phone: { contains: q.q } }, { name: { contains: q.q, mode: 'insensitive' } }, { gstin: { contains: q.q.toUpperCase() } }] }
       : {};
-    const where: Prisma.CustomerWhereInput = { ...branchFilter, ...searchFilter };
+    const where: Prisma.CustomerWhereInput = { phone: { not: { startsWith: 'demo:' } }, ...branchFilter, ...searchFilter };
     const [total, rows] = await Promise.all([
       this.prisma.customer.count({ where }),
       this.prisma.customer.findMany({ where, orderBy: { lastSeenAt: 'desc' }, skip: (q.page - 1) * q.pageSize, take: q.pageSize }),
@@ -69,7 +69,9 @@ export class CustomersController {
   @Header('Content-Disposition', 'attachment; filename="customers.csv"')
   @Header('Cache-Control', 'no-store')
   async exportCsv(@CurrentStaff() s: StaffPrincipal): Promise<string> {
-    const rows = await this.withStats(await this.prisma.customer.findMany({ orderBy: { createdAt: 'asc' }, take: 50_000 }));
+    const rows = await this.withStats(
+      await this.prisma.customer.findMany({ where: { phone: { not: { startsWith: 'demo:' } } }, orderBy: { createdAt: 'asc' }, take: 50_000 }),
+    );
     await this.audit.log(s.id, 'customers.export', 'Customer', null, { count: rows.length });
     return toCsv(
       ['Phone', 'Name', 'GSTIN', 'Orders', 'Total spent (INR)', 'WhatsApp offers opt-in', 'First seen', 'Last seen'],
@@ -81,7 +83,7 @@ export class CustomersController {
   @Perm('customers.view')
   async detail(@Param('id') id: string, @CurrentStaff() s: StaffPrincipal) {
     const c = await this.prisma.customer.findUnique({ where: { id } });
-    if (!c) throw notFound('Customer');
+    if (!c || c.phone.startsWith('demo:')) throw notFound('Customer');
     const branchIds = branchScopeList(s);
     const orders = await this.prisma.order.findMany({
       where: { customerId: id, ...branchWhere(branchIds) },
@@ -100,7 +102,7 @@ export class CustomersController {
   @Perm('reports.view')
   async sales(@Query(new ZodPipe(reportQuerySchema)) q: z.infer<typeof reportQuerySchema>, @CurrentStaff() s: StaffPrincipal): Promise<SalesReportDto> {
     const range = istRange(q.from, q.to);
-    const at = branchWhere(branchScopeList(s, q.branchId));
+    const at = { ...branchWhere(branchScopeList(s, q.branchId)), customer: { phone: { not: { startsWith: 'demo:' } } } };
     const where: Prisma.OrderWhereInput = { ...at, createdAt: range, status: SETTLED, paymentStatus: 'PAID' };
     const [byBill, byType, cancelled, top, unpaid, refunded] = await Promise.all([
       this.prisma.order.groupBy({ by: ['billType'], where, _count: { _all: true }, _sum: { taxablePaise: true, cgstPaise: true, sgstPaise: true, totalPaise: true } }),
