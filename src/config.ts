@@ -70,6 +70,8 @@ const schema = z
     WHATSAPP_OTP_TEMPLATE: z.string().trim().min(1).optional(),
     WHATSAPP_OTP_LANGUAGE: z.string().trim().min(1).default('en'),
     OTP_DEV_ECHO: bool,
+    DEMO_OTP_ENABLED: bool,
+    DEMO_OTP_KEY: z.string().trim().min(16).optional(),
     DEMO_OTP_PHONES: phoneAllowlist,
     SMTP_ENABLED: bool,
     SMTP_HOST: z.string().trim().min(1).default('smtp.gmail.com'),
@@ -115,6 +117,9 @@ const schema = z
     if (isLocalOrigin(c.WEB_ORIGIN)) ctx.addIssue({ code: 'custom', path: ['WEB_ORIGIN'], message: 'must be set to the production admin URL (not localhost)' });
     if (isLocalOrigin(c.CUSTOMER_ORIGIN)) ctx.addIssue({ code: 'custom', path: ['CUSTOMER_ORIGIN'], message: 'must be set to the production customer URL (not localhost)' });
     if (c.OTP_DEV_ECHO) ctx.addIssue({ code: 'custom', path: ['OTP_DEV_ECHO'], message: 'must be false in production' });
+    if (c.DEMO_OTP_ENABLED && !c.DEMO_OTP_KEY) {
+      ctx.addIssue({ code: 'custom', path: ['DEMO_OTP_KEY'], message: 'must be set (min 16 chars) when DEMO_OTP_ENABLED=true in production' });
+    }
     if (c.PAYMENT_PROVIDER === 'mock') ctx.addIssue({ code: 'custom', path: ['PAYMENT_PROVIDER'], message: 'mock is not allowed in production' });
     if (c.WHATSAPP_PROVIDER === 'console') ctx.addIssue({ code: 'custom', path: ['WHATSAPP_PROVIDER'], message: 'console provider is not allowed in production; set WHATSAPP_PROVIDER=connection or disabled' });
     if (c.WHATSAPP_PROVIDER === 'connection' && !c.WHATSAPP_OTP_TEMPLATE) {

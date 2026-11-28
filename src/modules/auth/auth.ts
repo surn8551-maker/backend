@@ -1,4 +1,4 @@
-import { Body, Controller, Get, HttpCode, Injectable, Ip, Module, Post, Put, Res, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, Headers, HttpCode, Injectable, Ip, Module, Post, Put, Res, UseGuards } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { Throttle } from '@nestjs/throttler';
 import { createHmac, randomInt, timingSafeEqual } from 'node:crypto';
@@ -40,6 +40,15 @@ const OTP_MAX_ATTEMPTS = 5;
 const OTP_PER_PHONE_10MIN = 3;
 const OTP_PER_IP_10MIN = 15;
 
+const isAuthorizedDemo = (demoKey?: string): boolean => {
+  if (!config.DEMO_OTP_ENABLED) return false;
+  if (!config.DEMO_OTP_KEY) return config.NODE_ENV !== 'production';
+  if (!demoKey) return false;
+  const a = Buffer.from(demoKey);
+  const b = Buffer.from(config.DEMO_OTP_KEY);
+  return a.length === b.length && timingSafeEqual(a, b);
+};
+
 @Injectable()
 export class CustomerAuthService {
   constructor(private readonly prisma: PrismaService, private readonly notify: NotificationsService) {}
@@ -48,10 +57,13 @@ export class CustomerAuthService {
     return createHmac('sha256', config.JWT_CUSTOMER_SECRET).update(`${phone}:${code}`).digest('hex');
   }
 
-  async requestOtp(phone: string, ip: string) {
+  async requestOtp(phone: string, ip: string, demoKey?: string) {
+    const demoMode = isAuthorizedDemo(demoKey);
+    const allowlistedDemo = !demoMode && config.DEMO_OTP_PHONES.includes(phone);
+    const challengeKey = demoMode ? `demo:${phone}` : phone;
     const since = new Date(Date.now() - 10 * 60_000);
     const [recent, byIp] = await Promise.all([
-      this.prisma.otpChallenge.findMany({ where: { phone, createdAt: { gte: since } }, orderBy: { createdAt: 'desc' } }),
+      this.prisma.otpChallenge.findMany({ where: { phone: challengeKey, createdAt: { gte: since } }, orderBy: { createdAt: 'desc' } }),
       this.prisma.otpChallenge.count({ where: { ip, createdAt: { gte: since } } }),
     ]);
     const last = recent[0];
@@ -63,32 +75,33 @@ export class CustomerAuthService {
       throw appError(429, 'OTP_LIMIT', 'Too many codes requested. Please try again in 10 minutes.', { retryAfterSeconds: 600 });
     }
     const code = String(randomInt(0, 1_000_000)).padStart(6, '0');
-    const demoOtp = config.DEMO_OTP_PHONES.includes(phone);
     // Invalidate older codes so only the newest one works.
-    await this.prisma.otpChallenge.updateMany({ where: { phone, consumedAt: null }, data: { consumedAt: new Date() } });
+    await this.prisma.otpChallenge.updateMany({ where: { phone: challengeKey, consumedAt: null }, data: { consumedAt: new Date() } });
     const ch = await this.prisma.otpChallenge.create({
-      data: { phone, ip, codeHash: this.hash(phone, code), expiresAt: new Date(Date.now() + OTP_TTL_S * 1000) },
+      data: { phone: challengeKey, ip, codeHash: this.hash(challengeKey, code), expiresAt: new Date(Date.now() + OTP_TTL_S * 1000) },
     });
-    if (!demoOtp) {
+    if (!demoMode && !allowlistedDemo) {
       await this.notify.sendOtp(phone, code, `otp_${ch.id}`);
     }
     return {
       sent: true,
       expiresInSeconds: OTP_TTL_S,
       resendAfterSeconds: OTP_RESEND_S,
-      ...(config.OTP_DEV_ECHO || demoOtp ? { devCode: code } : {}),
+      ...(config.OTP_DEV_ECHO || demoMode || allowlistedDemo ? { devCode: code } : {}),
     };
   }
 
-  async verifyOtp(input: z.infer<typeof verifyOtpSchema>) {
+  async verifyOtp(input: z.infer<typeof verifyOtpSchema>, demoKey?: string) {
+    const demoMode = isAuthorizedDemo(demoKey);
+    const key = demoMode ? `demo:${input.phone}` : input.phone;
     const ch = await this.prisma.otpChallenge.findFirst({
-      where: { phone: input.phone, consumedAt: null, expiresAt: { gt: new Date() } },
+      where: { phone: key, consumedAt: null, expiresAt: { gt: new Date() } },
       orderBy: { createdAt: 'desc' },
     });
     if (!ch) throw appError(400, 'OTP_EXPIRED', 'This code has expired. Please request a new one.');
     if (ch.attempts >= OTP_MAX_ATTEMPTS) throw appError(429, 'OTP_LOCKED', 'Too many wrong attempts. Request a new code.');
     const a = Buffer.from(ch.codeHash, 'hex');
-    const b = Buffer.from(this.hash(input.phone, input.code), 'hex');
+    const b = Buffer.from(this.hash(key, input.code), 'hex');
     if (!timingSafeEqual(a, b)) {
       const upd = await this.prisma.otpChallenge.update({ where: { id: ch.id }, data: { attempts: { increment: 1 } } });
       throw appError(400, 'OTP_INVALID', 'Incorrect code', {
@@ -102,8 +115,8 @@ export class CustomerAuthService {
     // Marketing consent is only ever added by an explicit tick; leaving it unticked never removes an earlier opt-in.
     const optIn = input.marketingOptIn ? { marketingOptIn: true, marketingOptInAt: now, marketingOptOutAt: null, marketingSource: 'OTP_FORM' } : {};
     return this.prisma.customer.upsert({
-      where: { phone: input.phone },
-      create: { phone: input.phone, name: input.name || null, consentAt: now, ...optIn },
+      where: { phone: key },
+      create: { phone: key, name: input.name || null, consentAt: now, ...optIn },
       update: { lastSeenAt: now, ...(input.name ? { name: input.name } : {}), ...optIn },
     });
   }
@@ -189,8 +202,12 @@ export class CustomerAuthController {
   @Post('otp/request')
   @HttpCode(200)
   @Throttle({ default: { limit: 10, ttl: 60_000 } })
-  request(@Body(new ZodPipe(requestOtpSchema)) body: { phone: string }, @Ip() ip: string) {
-    return this.svc.requestOtp(body.phone, ip);
+  request(
+    @Body(new ZodPipe(requestOtpSchema)) body: { phone: string },
+    @Ip() ip: string,
+    @Headers('x-lfc-demo-key') demoKey?: string,
+  ) {
+    return this.svc.requestOtp(body.phone, ip, demoKey);
   }
 
   @Post('otp/verify')
@@ -199,8 +216,9 @@ export class CustomerAuthController {
   async verify(
     @Body(new ZodPipe(verifyOtpSchema)) body: z.infer<typeof verifyOtpSchema>,
     @Res({ passthrough: true }) res: Response,
+    @Headers('x-lfc-demo-key') demoKey?: string,
   ): Promise<CustomerMe> {
-    const c = await this.svc.verifyOtp(body);
+    const c = await this.svc.verifyOtp(body, demoKey);
     await setCustomerSession(this.jwt, res, c.id);
     return customerMe(c);
   }
