@@ -120,6 +120,7 @@ export interface MenuItemDto {
 
 export interface CategoryDto {
   id: string;
+  branchId?: string | null;
   name: string;
   sortOrder: number;
   active: boolean;

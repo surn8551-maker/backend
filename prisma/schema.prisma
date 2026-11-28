@@ -145,6 +145,7 @@ model Branch {
   coupons       Coupon[]
   items         BranchMenuItem[]
   exclusiveItems MenuItem[]
+  categories    Category[]
   staffBranches EmployeeBranch[]
 }
 
@@ -199,7 +200,9 @@ model DiningTable {
 
 model Category {
   id        String     @id @default(cuid())
-  /// Unique among non-deleted categories (enforced in MenuService).
+  branchId  String?
+  branch    Branch?    @relation(fields: [branchId], references: [id])
+  /// Unique among non-deleted categories within a branch (enforced in MenuService).
   name      String
   sortOrder Int        @default(0)
   active    Boolean    @default(true)
@@ -208,6 +211,8 @@ model Category {
   updatedAt DateTime   @updatedAt
   items     MenuItem[]
   offers    Offer[]
+
+  @@index([branchId])
 }
 
 model MenuItem {

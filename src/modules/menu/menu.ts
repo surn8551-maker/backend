@@ -85,9 +85,9 @@ export class MenuService {
     private readonly branches: BranchesService,
   ) {}
 
-  private loadCategories(onlyActive: boolean) {
+  private loadCategories(onlyActive: boolean, branchId: string) {
     return this.prisma.category.findMany({
-      where: { deletedAt: null, ...(onlyActive ? { active: true } : {}) },
+      where: { deletedAt: null, branchId, ...(onlyActive ? { active: true } : {}) },
       orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }],
       include: { items: { where: { deletedAt: null }, orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }] } },
     });
@@ -102,68 +102,82 @@ export class MenuService {
     const rules = offers.map(toOfferRule);
     const own = new Map(overrides.map((o) => [o.menuItemId, o]));
     const now = new Date();
-    return cats
-      .map((c) => ({
-        ...this.catDto(c),
-        items: c.items
-          .filter((base) => base.branchId === branch.id)
-          .map((base) => {
-            const i = atBranch(base, branch, own.get(base.id));
-            const best = bestOffer({ menuItemId: i.id, categoryId: i.categoryId, unitPricePaise: i.pricePaise }, rules, now);
-            const on = best !== null && best.discountPerUnitPaise > 0;
-            return { ...itemDto(i), mainPricePaise: null, offerPricePaise: on ? i.pricePaise - best.discountPerUnitPaise : null, offerName: on ? best.offer.name : null };
-          }),
-      }))
-      .filter((c) => c.items.length > 0);
+    return cats.map((c) => ({
+      ...this.catDto(c),
+      items: c.items
+        .filter((base) => base.branchId === branch.id)
+        .map((base) => {
+          const i = atBranch(base, branch, own.get(base.id));
+          const best = bestOffer({ menuItemId: i.id, categoryId: i.categoryId, unitPricePaise: i.pricePaise }, rules, now);
+          const on = best !== null && best.discountPerUnitPaise > 0;
+          return { ...itemDto(i), mainPricePaise: null, offerPricePaise: on ? i.pricePaise - best.discountPerUnitPaise : null, offerName: on ? best.offer.name : null };
+        }),
+    }));
   }
 
-  /** Public menu: active categories, all non-deleted items (sold-out items are shown as unavailable). */
+  /** Public menu: active categories with at least one item in this branch. */
   async publicMenu(branchCode?: string): Promise<PublicMenu> {
     const branch = await this.branches.byCode(branchCode);
-    const categories = await this.priced(await this.loadCategories(true), branch);
+    const categories = (await this.priced(await this.loadCategories(true, branch.id), branch)).filter((c) => c.items.length > 0);
     return { generatedAt: new Date().toISOString(), categories };
   }
 
   async adminMenu(branchId?: string): Promise<CategoryDto[]> {
     const branch = branchId ? await this.branches.get(branchId) : await this.branches.main();
-    return this.priced(await this.loadCategories(false), branch);
+    return this.priced(await this.loadCategories(false, branch.id), branch);
   }
 
-  async listCategories(): Promise<Omit<CategoryDto, 'items'>[]> {
-    const cats = await this.prisma.category.findMany({ where: { deletedAt: null }, orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }] });
+  async listCategories(branchId?: string): Promise<Omit<CategoryDto, 'items'>[]> {
+    const cats = await this.prisma.category.findMany({
+      where: { deletedAt: null, ...(branchId ? { branchId } : {}) },
+      orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }],
+    });
     return cats.map((c) => this.catDto(c));
   }
 
   private catDto(c: Category): Omit<CategoryDto, 'items'> {
-    return { id: c.id, name: c.name, sortOrder: c.sortOrder, active: c.active };
+    return { id: c.id, branchId: c.branchId ?? null, name: c.name, sortOrder: c.sortOrder, active: c.active };
   }
 
-  private async assertCategoryNameFree(name: string, exceptId?: string) {
+  private async assertCategoryNameFree(name: string, branchId: string | null, exceptId?: string) {
     const clash = await this.prisma.category.findFirst({
-      where: { deletedAt: null, name: { equals: name, mode: 'insensitive' }, ...(exceptId ? { NOT: { id: exceptId } } : {}) },
+      where: { deletedAt: null, branchId, name: { equals: name, mode: 'insensitive' }, ...(exceptId ? { NOT: { id: exceptId } } : {}) },
     });
-    if (clash) throw appError(409, 'CONFLICT', 'A category with this name already exists', { fieldErrors: { name: ['Name already used'] } });
+    if (clash) throw appError(409, 'CONFLICT', 'A category with this name already exists in this branch', { fieldErrors: { name: ['Name already used'] } });
   }
 
-  async createCategory(input: CategoryInput) {
-    await this.assertCategoryNameFree(input.name);
-    const c = await this.prisma.category.create({ data: input });
+  async createCategory(input: CategoryInput, actor: StaffPrincipal) {
+    const branchId = actor.role === 'OWNER' ? (input.branchId ?? null) : branchScopeList(actor)![0]!;
+    if (actor.role === 'OWNER' && branchId) await this.branches.get(branchId);
+    await this.assertCategoryNameFree(input.name, branchId);
+    const c = await this.prisma.category.create({ data: { ...input, branchId } });
+    await this.audit.log(actor.id, 'category.create', 'Category', c.id, { name: c.name, branchId });
     return this.catDto(c);
   }
 
-  async updateCategory(id: string, input: CategoryInput) {
-    await this.getCategory(id);
-    await this.assertCategoryNameFree(input.name, id);
-    return this.catDto(await this.prisma.category.update({ where: { id }, data: input }));
+  async updateCategory(id: string, input: CategoryInput, actor: StaffPrincipal) {
+    const before = await this.getCategory(id);
+    if (actor.role !== 'OWNER') {
+      if (!before.branchId) throw appError(403, 'FORBIDDEN', 'Only the owner can edit shared categories');
+      assertBranchAccess(actor, before.branchId);
+    }
+    const branchId = actor.role === 'OWNER' ? (input.branchId ?? before.branchId) : before.branchId;
+    if (actor.role === 'OWNER' && branchId) await this.branches.get(branchId);
+    await this.assertCategoryNameFree(input.name, branchId, id);
+    return this.catDto(await this.prisma.category.update({ where: { id }, data: { ...input, branchId } }));
   }
 
-  async deleteCategory(id: string, actorId: string) {
-    await this.getCategory(id);
+  async deleteCategory(id: string, actor: StaffPrincipal) {
+    const before = await this.getCategory(id);
+    if (actor.role !== 'OWNER') {
+      if (!before.branchId) throw appError(403, 'FORBIDDEN', 'Only the owner can delete shared categories');
+      assertBranchAccess(actor, before.branchId);
+    }
     const live = await this.prisma.menuItem.count({ where: { categoryId: id, deletedAt: null } });
     if (live > 0) throw appError(409, 'CATEGORY_NOT_EMPTY', `Move or delete the ${live} item(s) in this category first`);
     await this.prisma.category.update({ where: { id }, data: { deletedAt: new Date(), active: false } });
     await this.prisma.offer.updateMany({ where: { categoryId: id }, data: { active: false } });
-    await this.audit.log(actorId, 'category.delete', 'Category', id);
+    await this.audit.log(actor.id, 'category.delete', 'Category', id);
   }
 
   private async getCategory(id: string) {
@@ -179,9 +193,12 @@ export class MenuService {
   }
 
   async createItem(input: MenuItemInput, actor: StaffPrincipal) {
-    await this.getCategory(input.categoryId);
+    const cat = await this.getCategory(input.categoryId);
     const branchId = actor.role === 'OWNER' ? (input.branchId ?? null) : branchScopeList(actor)![0]!;
     if (actor.role === 'OWNER' && branchId) await this.branches.get(branchId);
+    if (cat.branchId !== branchId) {
+      throw appError(403, 'FORBIDDEN', 'Choose a category belonging to this branch');
+    }
     const i = await this.prisma.menuItem.create({ data: { ...input, branchId, imageUrl: input.imageUrl || null } });
     await this.audit.log(actor.id, 'menuItem.create', 'MenuItem', i.id, { pricePaise: i.pricePaise, branchId });
     return itemDto(i);
@@ -195,7 +212,10 @@ export class MenuService {
     }
     const branchId = actor.role === 'OWNER' ? (input.branchId ?? null) : before.branchId;
     if (actor.role === 'OWNER' && branchId) await this.branches.get(branchId);
-    await this.getCategory(input.categoryId);
+    const cat = await this.getCategory(input.categoryId);
+    if (cat.branchId !== branchId) {
+      throw appError(403, 'FORBIDDEN', 'Choose a category belonging to this branch');
+    }
     const i = await this.prisma.menuItem.update({ where: { id }, data: { ...input, branchId, imageUrl: input.imageUrl || null } });
     if (before.imageUrl && before.imageUrl !== i.imageUrl) await this.uploads.removeIfOwned(before.imageUrl);
     if (before.pricePaise !== i.pricePaise) {
@@ -346,24 +366,22 @@ export class MenuController {
   @Get('admin/categories')
   @UseGuards(StaffGuard)
   @Perm('menu.edit')
-  categories() {
-    return this.menu.listCategories();
+  categories(@Query('branchId') branchId: string | undefined, @CurrentStaff() s: StaffPrincipal) {
+    return this.menu.listCategories(this.resolveStaffBranch(s, branchId));
   }
 
   @Post('admin/categories')
   @UseGuards(StaffGuard)
   @Perm('menu.edit')
   createCategory(@Body(new ZodPipe(categorySchema)) b: CategoryInput, @CurrentStaff() s: StaffPrincipal) {
-    if (s.role !== 'OWNER') throw appError(403, 'FORBIDDEN', 'Only the owner can manage categories');
-    return this.menu.createCategory(b);
+    return this.menu.createCategory(b, s);
   }
 
   @Put('admin/categories/:id')
   @UseGuards(StaffGuard)
   @Perm('menu.edit')
   updateCategory(@Param('id') id: string, @Body(new ZodPipe(categorySchema)) b: CategoryInput, @CurrentStaff() s: StaffPrincipal) {
-    if (s.role !== 'OWNER') throw appError(403, 'FORBIDDEN', 'Only the owner can manage categories');
-    return this.menu.updateCategory(id, b);
+    return this.menu.updateCategory(id, b, s);
   }
 
   @Delete('admin/categories/:id')
@@ -371,8 +389,7 @@ export class MenuController {
   @UseGuards(StaffGuard)
   @Perm('menu.edit')
   deleteCategory(@Param('id') id: string, @CurrentStaff() s: StaffPrincipal) {
-    if (s.role !== 'OWNER') throw appError(403, 'FORBIDDEN', 'Only the owner can manage categories');
-    return this.menu.deleteCategory(id, s.id);
+    return this.menu.deleteCategory(id, s);
   }
 
   @Post('admin/items')

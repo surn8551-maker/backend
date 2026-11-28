@@ -116,6 +116,7 @@ export const orderListQuerySchema = z.object({
 
 // ---------- Menu ----------
 export const categorySchema = z.object({
+  branchId: id.nullable().optional(),
   name: z.string().trim().min(1).max(60),
   sortOrder: z.number().int().min(0).max(10_000).default(0),
   active: z.boolean().default(true),

@@ -32,17 +32,25 @@ function makeMenuService() {
   ]);
 
   const categories = [
-    { id: 'c1', name: 'Main Starters', sortOrder: 0, active: true, deletedAt: null, items: [items.get('shared-1'), items.get('lfc-only')] },
-    { id: 'c2', name: 'Biryani', sortOrder: 1, active: true, deletedAt: null, items: [items.get('b121-only')] },
+    { id: 'c1', branchId: 'main', name: 'Main Starters', sortOrder: 0, active: true, deletedAt: null, items: [items.get('shared-1'), items.get('lfc-only')] },
+    { id: 'c2', branchId: 'b-121', name: 'Biryani', sortOrder: 1, active: true, deletedAt: null, items: [items.get('b121-only')] },
+    { id: 'c-shared', branchId: null, name: 'Legacy Shared', sortOrder: 2, active: true, deletedAt: null, items: [] },
   ];
 
   const prisma: any = {
     category: {
-      findFirst: vi.fn(async ({ where }: any) => (where.id === 'c1' ? { id: 'c1', name: 'Main Starters', active: true, deletedAt: null } : null)),
-      findMany: vi.fn(async () => categories),
+      findFirst: vi.fn(async ({ where }: any) => {
+        if (where.id) return categories.find((c) => c.id === where.id) ?? null;
+        if (where.name) return categories.find((c) => c.branchId === where.branchId && c.name.toLowerCase() === where.name.equals.toLowerCase() && c.id !== where.NOT?.id) ?? null;
+        return null;
+      }),
+      findMany: vi.fn(async ({ where }: any) => categories.filter((c) => !where.branchId || c.branchId === where.branchId)),
+      create: vi.fn(async ({ data }: any) => ({ id: 'new-cat', ...data })),
+      update: vi.fn(async ({ where, data }: any) => ({ ...categories.find((c) => c.id === where.id), ...data })),
     },
     menuItem: {
       findFirst: vi.fn(async ({ where }: any) => items.get(where.id) ?? null),
+      count: vi.fn(async () => 0),
       create: vi.fn(async ({ data }: any) => ({ id: 'new-item', ...data })),
       update: vi.fn(async ({ where, data }: any) => ({ ...items.get(where.id), ...data })),
     },
@@ -88,14 +96,29 @@ describe('Strict branch-data isolation (LFC vs Kukatpally 121)', () => {
 
   it('forces MANAGER createItem to their assigned branch and blocks shared/cross-branch edits', async () => {
     const { svc, prisma } = makeMenuService();
-    const created = await svc.createItem({ ...baseInput, branchId: 'main' }, manager121);
+    const created = await svc.createItem({ ...baseInput, categoryId: 'c2', branchId: 'main' }, manager121);
     expect(created.branchId).toBe('b-121');
     expect(prisma.menuItem.create).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ branchId: 'b-121' }) }));
 
+    await expect(svc.createItem({ ...baseInput, categoryId: 'c1' }, manager121)).rejects.toThrow(/belonging to this branch/);
     await expect(svc.updateItem('shared-1', baseInput, manager121)).rejects.toThrow(/shared menu items/);
     await expect(svc.deleteItem('shared-1', manager121)).rejects.toThrow(/shared menu items/);
     await expect(svc.updateItem('lfc-only', baseInput, manager121)).rejects.toThrow(/do not have access/);
     await expect(svc.deleteItem('lfc-only', manager121)).rejects.toThrow(/do not have access/);
+  });
+
+  it('scopes categories per branch for MANAGER and prevents cross-branch or shared category mutations', async () => {
+    const { svc } = makeMenuService();
+    const createdCat = await svc.createCategory({ branchId: 'main', name: 'Main Starters', sortOrder: 0, active: true }, manager121);
+    expect(createdCat.branchId).toBe('b-121');
+
+    const b121Cats = await svc.listCategories('b-121');
+    expect(b121Cats.map((c) => c.name)).toEqual(['Biryani']);
+
+    await expect(svc.updateCategory('c1', { name: 'Hacked', sortOrder: 0, active: true }, manager121)).rejects.toThrow(/do not have access/);
+    await expect(svc.deleteCategory('c1', manager121)).rejects.toThrow(/do not have access/);
+    await expect(svc.updateCategory('c-shared', { name: 'Hacked', sortOrder: 0, active: true }, manager121)).rejects.toThrow(/shared categories/);
+    await expect(svc.deleteCategory('c-shared', manager121)).rejects.toThrow(/shared categories/);
   });
 
   it('blocks MANAGER from changing price, availability, or offers on another branch exclusive item or global offers', async () => {
