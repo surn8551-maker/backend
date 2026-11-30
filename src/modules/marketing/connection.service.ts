@@ -116,8 +116,9 @@ export class ConnectionService {
     const c = await this.getRow();
     if (c.provider === 'INHOUSE') {
       const key = decryptSecret(c.apiKeyEnc);
-      if (!c.baseUrl || !c.profileId || !key) throw appError(400, 'NOT_CONFIGURED', 'Set the WhatsApp tool URL, profile ID and API key first');
-      return new InHouseProvider(c.baseUrl, c.profileId, key);
+      const baseUrl = c.baseUrl?.trim() || 'https://api.leadforyourbusiness.com';
+      if (!key) throw appError(400, 'NOT_CONFIGURED', 'Set the Lead API key first');
+      return new InHouseProvider(baseUrl, key);
     }
     if (c.provider === 'META_CLOUD') {
       const token = decryptSecret(c.metaAccessTokenEnc);

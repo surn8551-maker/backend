@@ -12,8 +12,10 @@ vi.mock('../../config', () => ({
 }));
 
 import { sha256 } from '../../common/crypto';
+import { connectionSchema } from '../../shared';
 import { ConnectionService } from './connection.service';
 import { ApiKeyGuard, IntegrationApiController } from './integrations';
+import { InHouseProvider } from './providers';
 
 function makeHarness() {
   const validApiKey = 'lfc_live_test_key_1234567890';
@@ -120,5 +122,67 @@ describe('Lead WhatsApp webhook verification & integration', () => {
     expect(dto.lastTestOk).toBe(false); // Outbound test stays independent
     expect(dto.lastWebhookOk).toBe(false); // Latest event was unknown.event failure
     expect(dto.webhookLogs).toHaveLength(3);
+  });
+
+  it('uses documented Lead public endpoints and payload without requiring profileId', async () => {
+    const parsed = connectionSchema.safeParse({
+      provider: 'INHOUSE',
+      baseUrl: 'https://api.leadforyourbusiness.com',
+      profileId: '',
+    });
+    expect(parsed.success).toBe(true);
+
+    const calls: { url: string; init: RequestInit }[] = [];
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      calls.push({ url, init: init ?? {} });
+      if (url.endsWith('/v1/app/v1/public/templates?status=APPROVED')) {
+        return new Response(
+          JSON.stringify({
+            data: [
+              { name: 'lfc_otp', language: 'en', status: 'APPROVED', body: 'Your OTP is {{1}}' },
+            ],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      return new Response(JSON.stringify({ messageId: 'lead_msg_123' }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    }) as any;
+
+    try {
+      const provider = new InHouseProvider('https://api.leadforyourbusiness.com/api', 'lead_secret_key');
+      const testMsg = await provider.test();
+      expect(testMsg).toContain('1 approved template');
+
+      const templates = await provider.listTemplates();
+      expect(templates).toHaveLength(1);
+      expect(templates[0]).toMatchObject({ name: 'lfc_otp', language: 'en', variableCount: 1 });
+
+      const sent = await provider.sendTemplate({
+        to: '919876543210',
+        template: 'lfc_otp',
+        language: 'en',
+        bodyParams: ['123456'],
+        clientRef: 'local_ref_1',
+      });
+      expect(sent).toEqual({ messageId: 'lead_msg_123' });
+
+      expect(calls[0].url).toBe('https://api.leadforyourbusiness.com/v1/app/v1/public/templates?status=APPROVED');
+      expect((calls[0].init.headers as Record<string, string>).authorization).toBe('Bearer lead_secret_key');
+      expect(calls[2].url).toBe('https://api.leadforyourbusiness.com/v1/app/v1/public/messages/template');
+      expect(JSON.parse(String(calls[2].init.body))).toEqual({
+        phoneNumber: '919876543210',
+        templateName: 'lfc_otp',
+        language: 'en',
+        variables: ['123456'],
+        localMessageId: 'local_ref_1',
+      });
+    } finally {
+      globalThis.fetch = origFetch;
+    }
   });
 });

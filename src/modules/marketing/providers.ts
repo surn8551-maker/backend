@@ -25,7 +25,7 @@ export interface MessagingPort {
 }
 
 export class ProviderError extends Error {
-  constructor(message: string, readonly retryable: boolean) {
+  constructor(message: string, readonly retryable: boolean, readonly status?: number) {
     super(message);
   }
 }
@@ -53,57 +53,108 @@ async function call(url: string, init: RequestInit & { token: string }): Promise
   if (!res.ok) {
     const b = body as { error?: { message?: string } | string; message?: string } | null;
     const msg = (typeof b?.error === 'object' ? b.error?.message : b?.error) ?? b?.message ?? `HTTP ${res.status}`;
-    const hint = res.status === 404 ? ` (${init.method ?? 'GET'} ${new URL(url).pathname} — verify API Base URL and Profile ID)` : '';
-    throw new ProviderError(`${String(msg).slice(0, 220)}${hint}`.slice(0, 300), res.status === 429 || res.status >= 500);
+    const hint = res.status === 404 ? ` (${init.method ?? 'GET'} ${new URL(url).pathname} — verify API Base URL)` : '';
+    throw new ProviderError(`${String(msg).slice(0, 220)}${hint}`.slice(0, 300), res.status === 429 || res.status >= 500, res.status);
   }
   return body;
 }
 
 const countVars = (body: string) => new Set([...body.matchAll(/\{\{\s*(\d+)\s*\}\}/g)].map((m) => m[1])).size;
 
+type RawLeadTemplate = {
+  name?: string;
+  templateName?: string;
+  language?: string;
+  lang?: string;
+  category?: string;
+  status?: string;
+  body?: string;
+  headerType?: string;
+  components?: { type?: string; format?: string; text?: string }[];
+};
+
+function extractTemplates(body: unknown): RawLeadTemplate[] {
+  if (Array.isArray(body)) return body as RawLeadTemplate[];
+  if (!body || typeof body !== 'object') return [];
+  const obj = body as Record<string, unknown>;
+  if (Array.isArray(obj.templates)) return obj.templates as RawLeadTemplate[];
+  if (Array.isArray(obj.items)) return obj.items as RawLeadTemplate[];
+  if (Array.isArray(obj.data)) return obj.data as RawLeadTemplate[];
+  if (obj.data && typeof obj.data === 'object') {
+    const data = obj.data as Record<string, unknown>;
+    if (Array.isArray(data.templates)) return data.templates as RawLeadTemplate[];
+    if (Array.isArray(data.items)) return data.items as RawLeadTemplate[];
+  }
+  return [];
+}
+
+function extractTemplateBody(t: RawLeadTemplate): string {
+  if (typeof t.body === 'string') return t.body;
+  return t.components?.find((c) => c.type?.toUpperCase() === 'BODY')?.text ?? '';
+}
+
+function hasLeadImageHeader(t: RawLeadTemplate): boolean {
+  if ((t.headerType ?? '').toUpperCase() === 'IMAGE') return true;
+  const header = t.components?.find((c) => c.type?.toUpperCase() === 'HEADER');
+  return header?.format?.toUpperCase() === 'IMAGE';
+}
+
 export class InHouseProvider implements MessagingPort {
-  constructor(private readonly baseUrl: string, private readonly profileId: string, private readonly apiKey: string) {}
+  constructor(private readonly baseUrl: string, private readonly apiKey: string) {}
 
   private url(path: string) {
-    return `${this.baseUrl.replace(/\/+$/, '')}/v1/profiles/${encodeURIComponent(this.profileId)}${path}`;
+    const raw = (this.baseUrl || 'https://api.leadforyourbusiness.com').trim().replace(/\/+$/, '').replace(/\/api$/i, '');
+    try {
+      const parsed = new URL(raw);
+      if (parsed.hostname === 'leadforyourbusiness.com' || parsed.hostname === 'www.leadforyourbusiness.com' || parsed.hostname === 'api.leadforyourbusiness.com') {
+        return `https://api.leadforyourbusiness.com${path}`;
+      }
+    } catch {
+      // fall through to raw
+    }
+    return `${raw}${path}`;
   }
 
   async test(): Promise<string> {
-    const b = (await call(this.url(''), { method: 'GET', token: this.apiKey })) as { name?: string; phone?: string } | null;
-    return `Connected to profile ${b?.name ?? this.profileId}${b?.phone ? ` (${b.phone})` : ''}`;
+    const b = await call(this.url('/v1/app/v1/public/templates?status=APPROVED'), { method: 'GET', token: this.apiKey });
+    const count = extractTemplates(b).length;
+    return `Connected to Lead WhatsApp API (${count} approved template${count === 1 ? '' : 's'})`;
   }
 
   async listTemplates(): Promise<TemplateInfo[]> {
-    const b = (await call(this.url('/templates'), { method: 'GET', token: this.apiKey })) as
-      | { templates?: { name: string; language: string; category?: string; status?: string; body?: string; headerType?: string }[] }
-      | null;
-    return (b?.templates ?? []).map((t) => ({
-      name: t.name,
-      language: t.language,
-      category: t.category ?? 'MARKETING',
-      status: t.status ?? 'APPROVED',
-      body: t.body ?? '',
-      variableCount: countVars(t.body ?? ''),
-      hasImageHeader: (t.headerType ?? '').toUpperCase() === 'IMAGE',
-    }));
+    const b = await call(this.url('/v1/app/v1/public/templates?status=APPROVED'), { method: 'GET', token: this.apiKey });
+    return extractTemplates(b)
+      .map((t) => {
+        const body = extractTemplateBody(t);
+        return {
+          name: String(t.name ?? t.templateName ?? ''),
+          language: String(t.language ?? t.lang ?? 'en'),
+          category: String(t.category ?? 'MARKETING'),
+          status: String(t.status ?? 'APPROVED'),
+          body,
+          variableCount: countVars(body),
+          hasImageHeader: hasLeadImageHeader(t),
+        };
+      })
+      .filter((t) => Boolean(t.name));
   }
 
   async sendTemplate(a: SendTemplateArgs): Promise<{ messageId: string }> {
-    const b = (await call(this.url('/messages/template'), {
+    const b = (await call(this.url('/v1/app/v1/public/messages/template'), {
       method: 'POST',
       token: this.apiKey,
       headers: { 'idempotency-key': a.clientRef },
       body: JSON.stringify({
-        to: a.to,
-        template: a.template,
+        phoneNumber: a.to,
+        templateName: a.template,
         language: a.language,
-        bodyParams: a.bodyParams,
-        headerImageUrl: a.headerImageUrl ?? undefined,
-        clientRef: a.clientRef,
+        variables: a.bodyParams,
+        localMessageId: a.clientRef,
       }),
-    })) as { messageId?: string } | null;
-    if (!b?.messageId) throw new ProviderError('The WhatsApp tool did not return a messageId', false);
-    return { messageId: b.messageId };
+    })) as { messageId?: string; id?: string; data?: { messageId?: string; id?: string } } | null;
+    const messageId = b?.messageId ?? b?.data?.messageId ?? b?.id ?? b?.data?.id;
+    if (!messageId) throw new ProviderError('The WhatsApp tool did not return a messageId', false);
+    return { messageId: String(messageId) };
   }
 }
 

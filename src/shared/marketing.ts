@@ -23,7 +23,7 @@ export const connectionSchema = z
   .object({
     provider: z.enum(MESSAGING_PROVIDERS),
     // In-house tool
-    baseUrl: z.string().trim().url('Enter the API base URL, e.g. https://wa.example.com/api').max(300).optional().or(z.literal('')),
+    baseUrl: z.string().trim().url('Enter the API base URL, e.g. https://api.leadforyourbusiness.com').max(300).optional().or(z.literal('')),
     profileId: z.string().trim().max(120).optional().or(z.literal('')),
     /** Only sent when changing it; empty keeps the stored secret. */
     apiKey: z.string().trim().max(500).optional().or(z.literal('')),
@@ -38,7 +38,7 @@ export const connectionSchema = z
     sendWindowStartHour: hour.default(9),
     sendWindowEndHour: hour.default(21),
   })
-  .refine((c) => c.provider !== 'INHOUSE' || Boolean(c.baseUrl && c.profileId), { path: ['baseUrl'], message: 'Base URL and profile ID are required' })
+  .refine((c) => c.provider !== 'INHOUSE' || Boolean(c.baseUrl), { path: ['baseUrl'], message: 'API Base URL is required' })
   .refine((c) => c.provider !== 'META_CLOUD' || Boolean(c.metaPhoneNumberId && c.metaWabaId), {
     path: ['metaPhoneNumberId'],
     message: 'Phone number ID and WhatsApp Business Account ID are required',
