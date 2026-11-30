@@ -53,7 +53,8 @@ async function call(url: string, init: RequestInit & { token: string }): Promise
   if (!res.ok) {
     const b = body as { error?: { message?: string } | string; message?: string } | null;
     const msg = (typeof b?.error === 'object' ? b.error?.message : b?.error) ?? b?.message ?? `HTTP ${res.status}`;
-    throw new ProviderError(String(msg).slice(0, 300), res.status === 429 || res.status >= 500);
+    const hint = res.status === 404 ? ` (${init.method ?? 'GET'} ${new URL(url).pathname} — verify API Base URL and Profile ID)` : '';
+    throw new ProviderError(`${String(msg).slice(0, 220)}${hint}`.slice(0, 300), res.status === 429 || res.status >= 500);
   }
   return body;
 }
