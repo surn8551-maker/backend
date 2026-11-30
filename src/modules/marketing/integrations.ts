@@ -1,6 +1,6 @@
-import { Body, CanActivate, Controller, Delete, ExecutionContext, Get, HttpCode, Injectable, Param, Post, Query, UseGuards } from '@nestjs/common';
+import { Body, CanActivate, Controller, Delete, ExecutionContext, Get, HttpCode, Injectable, Param, Post, Query, type RawBodyRequest, UseGuards } from '@nestjs/common';
 import type { Request } from 'express';
-import { randomBytes, timingSafeEqual } from 'node:crypto';
+import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import {
   apiKeyCreateSchema,
   integrationContactsQuerySchema,
@@ -20,7 +20,7 @@ import { sha256 } from '../../common/crypto';
 import { iso } from '../../common/util';
 import { config } from '../../config';
 
-type KeyedRequest = Request & { apiKeyId?: string };
+type KeyedRequest = RawBodyRequest<Request> & { apiKeyId?: string };
 
 function safeEqualSecret(a: string, b: string): boolean {
   const ba = Buffer.from(a);
@@ -28,8 +28,17 @@ function safeEqualSecret(a: string, b: string): boolean {
   return ba.length === bb.length && timingSafeEqual(ba, bb);
 }
 
+function verifyWebhookSignature(rawBody: Buffer, signatureHeader: string, secret: string): boolean {
+  const sigHex = signatureHeader.trim().replace(/^sha256=/i, '').toLowerCase();
+  if (!/^[0-9a-f]{64}$/.test(sigHex)) return false;
+  const expected = createHmac('sha256', secret).update(rawBody).digest();
+  const actual = Buffer.from(sigHex, 'hex');
+  return actual.length === expected.length && timingSafeEqual(actual, expected);
+}
+
 /**
  * Authenticates inbound integration & webhook calls:
+ * - X-Webhook-Signature: HMAC-SHA256 of raw JSON body using LEAD_WEBHOOK_SECRET (optional sha256= prefix)
  * - Authorization: Bearer lfc_live_... or x-api-key: lfc_live_...
  * - Optional x-webhook-secret matching LEAD_WEBHOOK_SECRET when configured
  */
@@ -39,6 +48,13 @@ export class ApiKeyGuard implements CanActivate {
 
   async canActivate(ctx: ExecutionContext): Promise<boolean> {
     const req = ctx.switchToHttp().getRequest<KeyedRequest>();
+    const signature = req.get('x-webhook-signature')?.trim();
+    if (signature) {
+      if (!config.LEAD_WEBHOOK_SECRET || !req.rawBody || !verifyWebhookSignature(req.rawBody, signature, config.LEAD_WEBHOOK_SECRET)) {
+        throw appError(401, 'UNAUTHENTICATED', 'Invalid webhook signature');
+      }
+      return true;
+    }
     const webhookSecret = req.get('x-webhook-secret')?.trim();
     if (webhookSecret && config.LEAD_WEBHOOK_SECRET && safeEqualSecret(webhookSecret, config.LEAD_WEBHOOK_SECRET)) {
       return true;

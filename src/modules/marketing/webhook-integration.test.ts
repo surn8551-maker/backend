@@ -1,3 +1,7 @@
+import { createHmac } from 'node:crypto';
+import { EventEmitter } from 'node:events';
+import { Readable } from 'node:stream';
+import { Test } from '@nestjs/testing';
 import { describe, expect, it, vi } from 'vitest';
 
 vi.mock('../../config', () => ({
@@ -82,12 +86,13 @@ function makeHarness() {
   };
 }
 
-function makeCtx(headers: Record<string, string>) {
+function makeCtx(headers: Record<string, string>, rawBody?: Buffer) {
   const lower = Object.fromEntries(Object.entries(headers).map(([k, v]) => [k.toLowerCase(), v]));
   return {
     switchToHttp: () => ({
       getRequest: () => ({
         get: (name: string) => lower[name.toLowerCase()],
+        rawBody,
       }),
     }),
   } as any;
@@ -103,6 +108,15 @@ describe('Lead WhatsApp webhook verification & integration', () => {
     expect(await guard.canActivate(makeCtx({ authorization: `Bearer ${validApiKey}` }))).toBe(true);
     expect(await guard.canActivate(makeCtx({ 'x-api-key': validApiKey }))).toBe(true);
     expect(await guard.canActivate(makeCtx({ 'x-webhook-secret': 'lead-webhook-secret-at-least-16' }))).toBe(true);
+
+    const raw = Buffer.from('{"event":"webhook.test"}');
+    const sig = createHmac('sha256', 'lead-webhook-secret-at-least-16').update(raw).digest('hex');
+    expect(await guard.canActivate(makeCtx({ 'x-webhook-signature': sig }, raw))).toBe(true);
+    expect(await guard.canActivate(makeCtx({ 'x-webhook-signature': `sha256=${sig}` }, raw))).toBe(true);
+
+    await expect(guard.canActivate(makeCtx({ 'x-webhook-signature': '0'.repeat(64) }, raw))).rejects.toMatchObject({ status: 401 });
+    await expect(guard.canActivate(makeCtx({ 'x-webhook-signature': sig }, Buffer.from('{"event":"tampered"}')))).rejects.toMatchObject({ status: 401 });
+    await expect(guard.canActivate(makeCtx({ 'x-webhook-signature': sig }))).rejects.toMatchObject({ status: 401 });
   });
 
   it('accepts Lead webhook.test and delivery status events, logs them, and keeps outbound test separate', async () => {
@@ -137,12 +151,14 @@ describe('Lead WhatsApp webhook verification & integration', () => {
     globalThis.fetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
       const url = typeof input === 'string' ? input : input.toString();
       calls.push({ url, init: init ?? {} });
-      if (url.endsWith('/v1/app/v1/public/templates?status=APPROVED')) {
+      if (url.endsWith('/v1/public/templates?status=APPROVED')) {
         return new Response(
           JSON.stringify({
-            data: [
-              { name: 'lfc_otp', language: 'en', status: 'APPROVED', body: 'Your OTP is {{1}}' },
-            ],
+            data: {
+              templates: [
+                { name: 'lfc_otp', language: 'en', status: 'APPROVED', body: 'Your OTP is {{1}}', header: { type: 'IMAGE' } },
+              ],
+            },
           }),
           { status: 200, headers: { 'content-type': 'application/json' } },
         );
@@ -160,7 +176,7 @@ describe('Lead WhatsApp webhook verification & integration', () => {
 
       const templates = await provider.listTemplates();
       expect(templates).toHaveLength(1);
-      expect(templates[0]).toMatchObject({ name: 'lfc_otp', language: 'en', variableCount: 1 });
+      expect(templates[0]).toMatchObject({ name: 'lfc_otp', language: 'en', variableCount: 1, hasImageHeader: true });
 
       const sent = await provider.sendTemplate({
         to: '919876543210',
@@ -171,9 +187,9 @@ describe('Lead WhatsApp webhook verification & integration', () => {
       });
       expect(sent).toEqual({ messageId: 'lead_msg_123' });
 
-      expect(calls[0].url).toBe('https://api.leadforyourbusiness.com/v1/app/v1/public/templates?status=APPROVED');
+      expect(calls[0].url).toBe('https://api.leadforyourbusiness.com/v1/public/templates?status=APPROVED');
       expect((calls[0].init.headers as Record<string, string>).authorization).toBe('Bearer lead_secret_key');
-      expect(calls[2].url).toBe('https://api.leadforyourbusiness.com/v1/app/v1/public/messages/template');
+      expect(calls[2].url).toBe('https://api.leadforyourbusiness.com/v1/public/messages/template');
       expect(JSON.parse(String(calls[2].init.body))).toEqual({
         phoneNumber: '919876543210',
         templateName: 'lfc_otp',
@@ -183,6 +199,77 @@ describe('Lead WhatsApp webhook verification & integration', () => {
       });
     } finally {
       globalThis.fetch = origFetch;
+    }
+  });
+
+  it('returns HTTP 200 for webhook.test with valid X-Webhook-Signature over raw JSON body and 401 for invalid signature', async () => {
+    const auditLogs: any[] = [];
+    const prisma: any = { integrationApiKey: { findUnique: vi.fn(), update: vi.fn() } };
+    const audit: any = {
+      log: vi.fn(async (_actorId: string | null, action: string, entity: string, entityId: string | null, data?: any) => {
+        auditLogs.push({ action, entity, entityId, data });
+      }),
+    };
+    const mod = await Test.createTestingModule({
+      controllers: [IntegrationApiController],
+      providers: [ApiKeyGuard],
+    }).compile();
+
+    const app = mod.createNestApplication({ rawBody: true });
+    Object.assign(app.get(ApiKeyGuard), { prisma });
+    Object.assign(app.get(IntegrationApiController), { prisma, audit });
+    app.setGlobalPrefix('api');
+    await app.init();
+    const handler = app.getHttpAdapter().getInstance() as (req: any, res: any) => void;
+    const rawJson = '{"event":"webhook.test","timestamp":"2026-11-30T08:30:00Z"}';
+    const sig = createHmac('sha256', 'lead-webhook-secret-at-least-16').update(rawJson).digest('hex');
+
+    const invoke = (headers: Record<string, string>, body: string) =>
+      new Promise<{ status: number; json: any }>((resolve, reject) => {
+        const req = Readable.from([Buffer.from(body)]) as any;
+        req.method = 'POST';
+        req.url = '/api/integrations/v1/webhook';
+        req.headers = { 'content-type': 'application/json', 'content-length': String(Buffer.byteLength(body)), ...headers };
+        req.connection = {};
+        req.socket = {};
+
+        const res = new EventEmitter() as any;
+        res.statusCode = 200;
+        const chunks: Buffer[] = [];
+        res.setHeader = () => res;
+        res.getHeader = () => undefined;
+        res.removeHeader = () => {};
+        res.writeHead = (code: number) => {
+          res.statusCode = code;
+          return res;
+        };
+        res.write = (chunk: any) => {
+          chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+          return true;
+        };
+        res.end = (chunk?: any) => {
+          if (chunk) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+          const text = Buffer.concat(chunks).toString('utf8');
+          try {
+            resolve({ status: res.statusCode, json: text ? JSON.parse(text) : null });
+          } catch (e) {
+            reject(e);
+          }
+          return res;
+        };
+        handler(req, res);
+      });
+
+    try {
+      const okRes = await invoke({ 'x-webhook-signature': `sha256=${sig}` }, rawJson);
+      expect(okRes.status).toBe(200);
+      expect(okRes.json).toMatchObject({ ok: true, event: 'webhook.test' });
+      expect(auditLogs).toHaveLength(1);
+
+      const badRes = await invoke({ 'x-webhook-signature': 'sha256=' + '0'.repeat(64) }, rawJson);
+      expect(badRes.status).toBe(401);
+    } finally {
+      await app.close();
     }
   });
 });

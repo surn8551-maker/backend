@@ -70,6 +70,7 @@ type RawLeadTemplate = {
   status?: string;
   body?: string;
   headerType?: string;
+  header?: { type?: string };
   components?: { type?: string; format?: string; text?: string }[];
 };
 
@@ -95,6 +96,7 @@ function extractTemplateBody(t: RawLeadTemplate): string {
 
 function hasLeadImageHeader(t: RawLeadTemplate): boolean {
   if ((t.headerType ?? '').toUpperCase() === 'IMAGE') return true;
+  if ((t.header?.type ?? '').toUpperCase() === 'IMAGE') return true;
   const header = t.components?.find((c) => c.type?.toUpperCase() === 'HEADER');
   return header?.format?.toUpperCase() === 'IMAGE';
 }
@@ -116,13 +118,13 @@ export class InHouseProvider implements MessagingPort {
   }
 
   async test(): Promise<string> {
-    const b = await call(this.url('/v1/app/v1/public/templates?status=APPROVED'), { method: 'GET', token: this.apiKey });
+    const b = await call(this.url('/v1/public/templates?status=APPROVED'), { method: 'GET', token: this.apiKey });
     const count = extractTemplates(b).length;
     return `Connected to Lead WhatsApp API (${count} approved template${count === 1 ? '' : 's'})`;
   }
 
   async listTemplates(): Promise<TemplateInfo[]> {
-    const b = await call(this.url('/v1/app/v1/public/templates?status=APPROVED'), { method: 'GET', token: this.apiKey });
+    const b = await call(this.url('/v1/public/templates?status=APPROVED'), { method: 'GET', token: this.apiKey });
     return extractTemplates(b)
       .map((t) => {
         const body = extractTemplateBody(t);
@@ -140,7 +142,7 @@ export class InHouseProvider implements MessagingPort {
   }
 
   async sendTemplate(a: SendTemplateArgs): Promise<{ messageId: string }> {
-    const b = (await call(this.url('/v1/app/v1/public/messages/template'), {
+    const b = (await call(this.url('/v1/public/messages/template'), {
       method: 'POST',
       token: this.apiKey,
       headers: { 'idempotency-key': a.clientRef },
