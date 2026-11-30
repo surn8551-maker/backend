@@ -1,11 +1,13 @@
 import { Body, Controller, Delete, Get, HttpCode, Injectable, Param, Post, Put, Query, UseGuards } from '@nestjs/common';
 import type { Attendance, Prisma } from '@prisma/client';
 import {
+  attendanceActionSchema,
   attendanceQuerySchema,
   attendanceUpsertSchema,
   dateRange,
   MAX_SHIFT_MINUTES,
   toShopDate,
+  type AttendanceActionInput,
   type AttendanceDto,
   type AttendanceUpsertInput,
 } from '../../shared';
@@ -15,7 +17,9 @@ import { AuditService } from '../../common/audit.service';
 import { branchScopeList, CurrentStaff, Perm, StaffGuard, type StaffPrincipal } from '../../common/auth';
 import { appError, notFound } from '../../common/errors';
 import { ZodPipe } from '../../common/zod.pipe';
-import { iso } from '../../common/util';
+import { addDays, iso } from '../../common/util';
+
+const LEAVE_STATUSES = new Set(['CASUAL_LEAVE', 'SICK_LEAVE', 'COMP_OFF', 'UNPAID_LEAVE']);
 
 export const toAttendanceDto = (a: Attendance): AttendanceDto => ({
   id: a.id,
@@ -47,29 +51,129 @@ export class AttendanceService {
     return { date, record: a ? toAttendanceDto(a) : null };
   }
 
-  async checkIn(employeeId: string) {
+  private async performCheckIn(employeeId: string, opts: { date?: string; source: 'SELF' | 'ADMIN'; actor?: StaffPrincipal }): Promise<AttendanceDto> {
     const now = new Date();
-    const date = toShopDate(now);
-    await assertMonthsOpen(this.prisma, [date]);
-    const existing = await this.prisma.attendance.findUnique({ where: { employeeId_date: { employeeId, date } } });
-    if (existing?.checkInAt) throw appError(409, 'ALREADY_CHECKED_IN', 'You have already checked in today');
-    if (existing && existing.source !== 'SELF' && existing.status !== 'PRESENT' && existing.status !== 'HALF_DAY') {
-      throw appError(409, 'ON_LEAVE', `Today is marked as ${existing.status.toLowerCase().replace('_', ' ')}. Ask your manager to update it.`);
+    const today = toShopDate(now);
+    const date = opts.date ?? today;
+    if (date !== today) {
+      throw appError(400, 'NOT_TODAY', 'Check-in uses live server time and is only allowed for today');
     }
-    const a = await this.prisma.attendance.upsert({
-      where: { employeeId_date: { employeeId, date } },
-      create: { employeeId, date, status: 'PRESENT', checkInAt: now, source: 'SELF' },
-      update: { checkInAt: now },
+    if (opts.actor) await this.assertEmployeeInBranchScope(employeeId, opts.actor);
+
+    return this.prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM "Employee" WHERE id = ${employeeId} FOR UPDATE`;
+      const emp = await tx.employee.findUnique({ where: { id: employeeId } });
+      if (!emp || !emp.active) throw notFound('Employee');
+      await assertMonthsOpen(tx, [date]);
+
+      const prevDate = addDays(date, -1);
+      const prev = await tx.attendance.findUnique({ where: { employeeId_date: { employeeId, date: prevDate } } });
+      if (prev?.checkInAt && !prev.checkOutAt) {
+        const prevMins = (now.getTime() - prev.checkInAt.getTime()) / 60000;
+        if (prevMins > 0 && prevMins <= MAX_SHIFT_MINUTES) {
+          throw appError(409, 'ACTIVE_OVERNIGHT_SHIFT', 'Employee is still checked in from yesterday. Check out first.');
+        }
+      }
+
+      const existing = await tx.attendance.findUnique({ where: { employeeId_date: { employeeId, date } } });
+      if (existing?.checkInAt) {
+        throw appError(409, 'ALREADY_CHECKED_IN', opts.actor ? 'Employee is already checked in today' : 'You have already checked in today');
+      }
+      if (existing && (existing.source === 'LEAVE' || LEAVE_STATUSES.has(existing.status) || (!opts.actor && existing.source !== 'SELF' && existing.status !== 'PRESENT' && existing.status !== 'HALF_DAY'))) {
+        throw appError(409, 'ON_LEAVE', `Today is marked as ${existing.status.toLowerCase().replace(/_/g, ' ')}. Clear or cancel leave before checking in.`);
+      }
+
+      const nextStatus = existing?.status === 'HALF_DAY' ? 'HALF_DAY' : 'PRESENT';
+      const a = await tx.attendance.upsert({
+        where: { employeeId_date: { employeeId, date } },
+        create: {
+          employeeId,
+          date,
+          status: 'PRESENT',
+          checkInAt: now,
+          source: opts.source,
+          ...(opts.actor ? { updatedById: opts.actor.id } : {}),
+        },
+        update: {
+          status: nextStatus,
+          checkInAt: now,
+          source: opts.source,
+          ...(opts.actor ? { updatedById: opts.actor.id } : {}),
+        },
+      });
+      if (opts.actor) {
+        await this.audit.log(opts.actor.id, 'attendance.checkIn', 'Attendance', a.id, { employeeId, date, checkInAt: iso(now) }, tx);
+      }
+      return toAttendanceDto(a);
     });
-    return toAttendanceDto(a);
+  }
+
+  private async performCheckOut(employeeId: string, opts: { date?: string; actor?: StaffPrincipal }): Promise<AttendanceDto> {
+    const now = new Date();
+    const today = toShopDate(now);
+    const requestedDate = opts.date ?? today;
+    if (opts.actor) await this.assertEmployeeInBranchScope(employeeId, opts.actor);
+
+    return this.prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM "Employee" WHERE id = ${employeeId} FOR UPDATE`;
+      const emp = await tx.employee.findUnique({ where: { id: employeeId } });
+      if (!emp || !emp.active) throw notFound('Employee');
+
+      let target = await tx.attendance.findUnique({ where: { employeeId_date: { employeeId, date: requestedDate } } });
+      if (target?.checkInAt && target.checkOutAt) {
+        throw appError(409, 'ALREADY_CHECKED_OUT', opts.actor ? 'Employee has already checked out' : 'You have already checked out today');
+      }
+      if (!target?.checkInAt && requestedDate === today) {
+        const prevDate = addDays(today, -1);
+        const prev = await tx.attendance.findUnique({ where: { employeeId_date: { employeeId, date: prevDate } } });
+        if (prev?.checkInAt && !prev.checkOutAt) {
+          const mins = (now.getTime() - prev.checkInAt.getTime()) / 60000;
+          if (mins > 0 && mins <= MAX_SHIFT_MINUTES) {
+            target = prev;
+          }
+        }
+      }
+      if (!target?.checkInAt) {
+        throw appError(409, 'NOT_CHECKED_IN', opts.actor ? 'Check in before checking out' : 'Please check in first');
+      }
+
+      await assertMonthsOpen(tx, [target.date, today]);
+      const mins = (now.getTime() - target.checkInAt.getTime()) / 60000;
+      if (mins <= 0) {
+        throw appError(400, 'TIME_ORDER', 'Check-out must be after check-in');
+      }
+      if (mins > MAX_SHIFT_MINUTES) {
+        throw appError(400, 'SHIFT_TOO_LONG', 'Shift exceeded 20 hours; update or clear the stale check-in');
+      }
+
+      const updated = await tx.attendance.update({
+        where: { id: target.id },
+        data: {
+          checkOutAt: now,
+          ...(opts.actor ? { updatedById: opts.actor.id } : {}),
+        },
+      });
+      if (opts.actor) {
+        await this.audit.log(opts.actor.id, 'attendance.checkOut', 'Attendance', updated.id, { employeeId, date: updated.date, checkOutAt: iso(now) }, tx);
+      }
+      return toAttendanceDto(updated);
+    });
+  }
+
+  async checkIn(employeeId: string) {
+    return this.performCheckIn(employeeId, { source: 'SELF' });
   }
 
   async checkOut(employeeId: string) {
-    const date = toShopDate(new Date());
-    const a = await this.prisma.attendance.findUnique({ where: { employeeId_date: { employeeId, date } } });
-    if (!a?.checkInAt) throw appError(409, 'NOT_CHECKED_IN', 'Please check in first');
-    if (a.checkOutAt) throw appError(409, 'ALREADY_CHECKED_OUT', 'You have already checked out today');
-    return toAttendanceDto(await this.prisma.attendance.update({ where: { id: a.id }, data: { checkOutAt: new Date() } }));
+    return this.performCheckOut(employeeId, {});
+  }
+
+  async adminCheckIn(input: AttendanceActionInput, actor: StaffPrincipal) {
+    return this.performCheckIn(input.employeeId, { date: input.date, source: 'ADMIN', actor });
+  }
+
+  async adminCheckOut(input: AttendanceActionInput, actor: StaffPrincipal) {
+    return this.performCheckOut(input.employeeId, { date: input.date, actor });
   }
 
   private async assertEmployeeInBranchScope(employeeId: string, actor?: StaffPrincipal) {
@@ -181,6 +285,20 @@ export class AttendanceController {
   @Perm('attendance.manage')
   list(@Query(new ZodPipe(attendanceQuerySchema)) q: z.infer<typeof attendanceQuerySchema>, @CurrentStaff() s: StaffPrincipal) {
     return this.svc.list(q, s);
+  }
+
+  @Post('check-in')
+  @HttpCode(200)
+  @Perm('attendance.manage')
+  adminCheckIn(@Body(new ZodPipe(attendanceActionSchema)) b: AttendanceActionInput, @CurrentStaff() s: StaffPrincipal) {
+    return this.svc.adminCheckIn(b, s);
+  }
+
+  @Post('check-out')
+  @HttpCode(200)
+  @Perm('attendance.manage')
+  adminCheckOut(@Body(new ZodPipe(attendanceActionSchema)) b: AttendanceActionInput, @CurrentStaff() s: StaffPrincipal) {
+    return this.svc.adminCheckOut(b, s);
   }
 
   @Put()

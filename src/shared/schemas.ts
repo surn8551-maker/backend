@@ -288,6 +288,11 @@ export const attendanceQuerySchema = z.object({
   employeeId: id.optional(),
 });
 
+export const attendanceActionSchema = z.object({
+  employeeId: id,
+  date: dateStr.optional(),
+});
+
 export const leaveRequestSchema = z
   .object({
     type: z.enum(LEAVE_TYPES),
@@ -366,6 +371,7 @@ export type CouponInput = z.infer<typeof couponSchema>;
 export type SettingsInput = z.infer<typeof settingsSchema>;
 export type EmployeeInput = z.infer<typeof employeeSchema>;
 export type AttendanceUpsertInput = z.infer<typeof attendanceUpsertSchema>;
+export type AttendanceActionInput = z.infer<typeof attendanceActionSchema>;
 export type LeaveRequestInput = z.infer<typeof leaveRequestSchema>;
 export type LeaveDecisionInput = z.infer<typeof leaveDecisionSchema>;
 export type PayrollPolicyInput = z.infer<typeof payrollPolicySchema>;
