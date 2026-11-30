@@ -16,6 +16,7 @@ export const PERMISSIONS = {
   'menu.manage': ['OWNER', 'MANAGER'],
   'menu.edit': ['OWNER', 'MANAGER'],
   'tables.manage': ['OWNER'],
+  'qr.view': ['OWNER', 'MANAGER'],
   /** Global shop settings (shopName, gstRateBp, sacCode, billFooter). Branch GST switch also allows MANAGER. */
   'settings.manage': ['OWNER'],
   'customers.view': ['OWNER', 'MANAGER'],

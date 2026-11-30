@@ -1,4 +1,4 @@
-import { Body, Controller, Delete, Get, Global, HttpCode, Injectable, Module, Param, Post, Put, UseGuards } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Global, HttpCode, Injectable, Module, Param, Post, Put, Query, UseGuards } from '@nestjs/common';
 import { Prisma, type Branch, type Coupon } from '@prisma/client';
 import { branchSchema, couponCovers, couponSchema, formatINR, isItemCoupon, type BranchDto, type BranchInput, type CouponDto, type CouponInput, type PublicBranchDto } from '../../shared';
 import { PrismaService } from '../../prisma/prisma.service';
@@ -379,6 +379,24 @@ export class BranchesController {
   list(@CurrentStaff() s: StaffPrincipal) {
     if (s.role === 'OWNER') return this.svc.list();
     return this.svc.listForIds(s.branches.map((b) => b.id));
+  }
+
+  @Get('qr')
+  @Perm('qr.view')
+  async bannerQr(@CurrentStaff() s: StaffPrincipal, @Query('branchId') branchId?: string) {
+    const scope = branchScopeList(s, branchId);
+    const targetId = scope?.[0];
+    const b = targetId
+      ? (await this.svc.listForIds([targetId]))[0]
+      : await this.svc.main();
+    if (!b) throw notFound('Branch');
+    return {
+      branchId: b.id,
+      branchCode: b.code,
+      branchName: b.name,
+      active: b.active,
+      menuPath: `/menu?branch=${encodeURIComponent(b.code)}`,
+    };
   }
 
   @Post()
