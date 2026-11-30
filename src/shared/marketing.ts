@@ -46,6 +46,16 @@ export const connectionSchema = z
   .refine((c) => c.sendWindowStartHour < c.sendWindowEndHour, { path: ['sendWindowEndHour'], message: 'End must be after start' });
 export type ConnectionInput = z.infer<typeof connectionSchema>;
 
+export interface WebhookLogEntry {
+  id: string;
+  at: string;
+  ok: boolean;
+  event: string;
+  status: string | null;
+  messageId: string | null;
+  detail: string;
+}
+
 export interface ConnectionDto {
   provider: MessagingProvider;
   baseUrl: string;
@@ -65,6 +75,12 @@ export interface ConnectionDto {
   callbackBaseUrl: string;
   /** Currently configured backend OTP template name (from WHATSAPP_OTP_TEMPLATE), if any. */
   activeOtpTemplate?: string | null;
+  /** Inbound webhook verification status and recent delivery log (separate from outbound Test Connection). */
+  lastWebhookAt?: string | null;
+  lastWebhookOk?: boolean | null;
+  lastWebhookEvent?: string | null;
+  lastWebhookMessage?: string | null;
+  webhookLogs?: WebhookLogEntry[];
 }
 
 export interface TemplateInfo {

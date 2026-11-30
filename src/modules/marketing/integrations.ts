@@ -1,6 +1,6 @@
 import { Body, CanActivate, Controller, Delete, ExecutionContext, Get, HttpCode, Injectable, Param, Post, Query, UseGuards } from '@nestjs/common';
 import type { Request } from 'express';
-import { randomBytes } from 'node:crypto';
+import { randomBytes, timingSafeEqual } from 'node:crypto';
 import {
   apiKeyCreateSchema,
   integrationContactsQuerySchema,
@@ -18,17 +18,34 @@ import { appError } from '../../common/errors';
 import { ZodPipe } from '../../common/zod.pipe';
 import { sha256 } from '../../common/crypto';
 import { iso } from '../../common/util';
+import { config } from '../../config';
 
 type KeyedRequest = Request & { apiKeyId?: string };
 
-/** Authorization: Bearer lfc_live_… (created in Marketing → WhatsApp connection). */
+function safeEqualSecret(a: string, b: string): boolean {
+  const ba = Buffer.from(a);
+  const bb = Buffer.from(b);
+  return ba.length === bb.length && timingSafeEqual(ba, bb);
+}
+
+/**
+ * Authenticates inbound integration & webhook calls:
+ * - Authorization: Bearer lfc_live_... or x-api-key: lfc_live_...
+ * - Optional x-webhook-secret matching LEAD_WEBHOOK_SECRET when configured
+ */
 @Injectable()
 export class ApiKeyGuard implements CanActivate {
   constructor(private readonly prisma: PrismaService) {}
 
   async canActivate(ctx: ExecutionContext): Promise<boolean> {
     const req = ctx.switchToHttp().getRequest<KeyedRequest>();
-    const raw = req.get('authorization')?.replace(/^Bearer\s+/i, '').trim();
+    const webhookSecret = req.get('x-webhook-secret')?.trim();
+    if (webhookSecret && config.LEAD_WEBHOOK_SECRET && safeEqualSecret(webhookSecret, config.LEAD_WEBHOOK_SECRET)) {
+      return true;
+    }
+    const bearer = req.get('authorization')?.replace(/^Bearer\s+/i, '').trim();
+    const headerKey = req.get('x-api-key')?.trim();
+    const raw = bearer || headerKey;
     if (!raw?.startsWith('lfc_live_')) throw appError(401, 'UNAUTHENTICATED', 'Missing or invalid API key');
     const key = await this.prisma.integrationApiKey.findUnique({ where: { keyHash: sha256(raw) } });
     if (!key || key.revokedAt) throw appError(401, 'UNAUTHENTICATED', 'Missing or invalid API key');
@@ -94,30 +111,108 @@ export class IntegrationApiController {
   @Post('opt-outs')
   @HttpCode(200)
   async optOut(@Body(new ZodPipe(integrationOptOutSchema)) b: z.infer<typeof integrationOptOutSchema>) {
-    const phone = normalisePhone(b.phone);
-    if (!phone) throw appError(400, 'VALIDATION', 'Invalid phone number', { fieldErrors: { phone: ['Use 919876543210 or 9876543210'] } });
-    const c = await this.prisma.customer.findUnique({ where: { phone } });
-    if (!c) return { ok: true, known: false };
-    if (!c.marketingOptOutAt || c.marketingOptIn) {
-      await this.prisma.customer.update({ where: { id: c.id }, data: { marketingOptIn: false, marketingOptOutAt: new Date(), marketingSource: 'WHATSAPP_STOP' } });
-      await this.prisma.campaignRecipient.updateMany({ where: { customerId: c.id, status: 'PENDING' }, data: { status: 'SKIPPED', error: 'Customer opted out' } });
-      await this.audit.log(null, 'marketing.optout', 'Customer', c.id, { source: 'integration', reason: b.reason ?? null });
-    }
-    return { ok: true, known: true };
+    return this.applyOptOut(b.phone, b.reason);
   }
 
   /** Delivery receipts for campaign messages (sent → delivered → read, or failed). Out-of-order safe. */
   @Post('message-status')
   @HttpCode(200)
   async status(@Body(new ZodPipe(integrationStatusSchema)) b: z.infer<typeof integrationStatusSchema>) {
-    const r = await this.prisma.campaignRecipient.findUnique({ where: { providerMessageId: b.messageId } });
-    if (!r) return { ok: true, known: false };
-    const next = ({ sent: 'SENT', delivered: 'DELIVERED', read: 'READ', failed: 'FAILED' } as const)[b.status];
-    const allowed = next === 'FAILED' ? RANK[r.status] < RANK.DELIVERED : RANK[next] > RANK[r.status];
-    if (allowed) {
-      await this.prisma.campaignRecipient.update({ where: { id: r.id }, data: { status: next, ...(next === 'FAILED' ? { error: b.error ?? 'Failed' } : {}) } });
+    return this.applyMessageStatus(b.messageId, b.status, b.error, 'message.status');
+  }
+
+  /** Unified Lead webhook receiver: accepts webhook.test, delivery status events, and opt-out events. */
+  @Post('webhook')
+  @HttpCode(200)
+  async webhook(@Body() raw: unknown) {
+    const body = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
+    const data = (body.data && typeof body.data === 'object' ? body.data : body) as Record<string, unknown>;
+    const event = String(body.event ?? body.type ?? '').trim().toLowerCase();
+
+    if (event === 'webhook.test' || event === 'test' || event === 'ping') {
+      await this.audit.log(null, 'whatsapp.webhook', 'WhatsAppConnection', '1', {
+        ok: true,
+        event: 'webhook.test',
+        status: 'VERIFIED',
+        detail: 'Lead webhook.test verified',
+      });
+      return { ok: true, event: 'webhook.test', receivedAt: new Date().toISOString() };
     }
-    return { ok: true, known: true, applied: allowed };
+
+    const mappedFromEvent = event.startsWith('message.') ? event.slice('message.'.length) : undefined;
+    const rawStatus = String(data.status ?? mappedFromEvent ?? '').trim().toLowerCase();
+    const rawMessageId = typeof (data.messageId ?? data.id) === 'string' ? String(data.messageId ?? data.id).trim() : '';
+    const parsedStatus = integrationStatusSchema.safeParse({
+      messageId: rawMessageId,
+      status: rawStatus,
+      error: typeof data.error === 'string' ? data.error : undefined,
+      timestamp: typeof (data.timestamp ?? body.timestamp) === 'string' ? (data.timestamp ?? body.timestamp) : undefined,
+    });
+    if (parsedStatus.success) {
+      return this.applyMessageStatus(
+        parsedStatus.data.messageId,
+        parsedStatus.data.status,
+        parsedStatus.data.error,
+        event || 'message.status',
+      );
+    }
+
+    if (event === 'opt.out' || event === 'contact.opt_out' || typeof data.phone === 'string') {
+      const parsedOpt = integrationOptOutSchema.safeParse({
+        phone: data.phone,
+        reason: typeof data.reason === 'string' ? data.reason : undefined,
+      });
+      if (parsedOpt.success) {
+        const res = await this.applyOptOut(parsedOpt.data.phone, parsedOpt.data.reason);
+        await this.audit.log(null, 'whatsapp.webhook', 'WhatsAppConnection', '1', {
+          ok: true,
+          event: event || 'opt.out',
+          status: 'OPT_OUT',
+          detail: `Opt-out processed (known=${res.known})`,
+        });
+        return res;
+      }
+    }
+
+    await this.audit.log(null, 'whatsapp.webhook_error', 'WhatsAppConnection', '1', {
+      ok: false,
+      event: event || 'unknown',
+      error: 'Unsupported or invalid webhook payload',
+    });
+    throw appError(400, 'VALIDATION', 'Unsupported or invalid Lead webhook payload');
+  }
+
+  private async applyOptOut(rawPhone: string, reason?: string) {
+    const phone = normalisePhone(rawPhone);
+    if (!phone) throw appError(400, 'VALIDATION', 'Invalid phone number', { fieldErrors: { phone: ['Use 919876543210 or 9876543210'] } });
+    const c = await this.prisma.customer.findUnique({ where: { phone } });
+    if (!c) return { ok: true, known: false };
+    if (!c.marketingOptOutAt || c.marketingOptIn) {
+      await this.prisma.customer.update({ where: { id: c.id }, data: { marketingOptIn: false, marketingOptOutAt: new Date(), marketingSource: 'WHATSAPP_STOP' } });
+      await this.prisma.campaignRecipient.updateMany({ where: { customerId: c.id, status: 'PENDING' }, data: { status: 'SKIPPED', error: 'Customer opted out' } });
+      await this.audit.log(null, 'marketing.optout', 'Customer', c.id, { source: 'integration', reason: reason ?? null });
+    }
+    return { ok: true, known: true };
+  }
+
+  private async applyMessageStatus(messageId: string, status: 'sent' | 'delivered' | 'read' | 'failed', error?: string, eventName = 'message.status') {
+    const r = await this.prisma.campaignRecipient.findUnique({ where: { providerMessageId: messageId } });
+    let applied = false;
+    if (r) {
+      const next = ({ sent: 'SENT', delivered: 'DELIVERED', read: 'READ', failed: 'FAILED' } as const)[status];
+      applied = next === 'FAILED' ? RANK[r.status] < RANK.DELIVERED : RANK[next] > RANK[r.status];
+      if (applied) {
+        await this.prisma.campaignRecipient.update({ where: { id: r.id }, data: { status: next, ...(next === 'FAILED' ? { error: error ?? 'Failed' } : {}) } });
+      }
+    }
+    await this.audit.log(null, 'whatsapp.webhook', 'WhatsAppConnection', '1', {
+      ok: status !== 'failed',
+      event: eventName,
+      status: status.toUpperCase(),
+      messageId,
+      detail: error ? `Failed: ${error.slice(0, 180)}` : `Status ${status} (known=${Boolean(r)}, applied=${applied})`,
+    });
+    return { ok: true, known: Boolean(r), applied };
   }
 }
 

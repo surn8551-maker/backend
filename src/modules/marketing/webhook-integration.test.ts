@@ -1,0 +1,124 @@
+import { describe, expect, it, vi } from 'vitest';
+
+vi.mock('../../config', () => ({
+  config: {
+    NODE_ENV: 'production',
+    WEB_ORIGIN: 'https://admin.example.com',
+    PUBLIC_API_ORIGIN: 'https://api.example.com',
+    RENDER_EXTERNAL_URL: 'https://render.example.com',
+    WHATSAPP_OTP_TEMPLATE: 'lfc_otp',
+    LEAD_WEBHOOK_SECRET: 'lead-webhook-secret-at-least-16',
+  },
+}));
+
+import { sha256 } from '../../common/crypto';
+import { ConnectionService } from './connection.service';
+import { ApiKeyGuard, IntegrationApiController } from './integrations';
+
+function makeHarness() {
+  const validApiKey = 'lfc_live_test_key_1234567890';
+  const recipients = new Map<string, any>([
+    ['wamid_1', { id: 'rec_1', providerMessageId: 'wamid_1', status: 'SENT', error: null }],
+  ]);
+  const auditLogs: any[] = [];
+  const prisma: any = {
+    integrationApiKey: {
+      findUnique: vi.fn(async ({ where }: any) =>
+        where.keyHash === sha256(validApiKey) ? { id: 'key_1', revokedAt: null, lastUsedAt: new Date() } : null,
+      ),
+      update: vi.fn(async () => ({})),
+    },
+    campaignRecipient: {
+      findUnique: vi.fn(async ({ where }: any) => recipients.get(where.providerMessageId) ?? null),
+      update: vi.fn(async ({ where, data }: any) => {
+        for (const r of recipients.values()) {
+          if (r.id === where.id) Object.assign(r, data);
+        }
+      }),
+    },
+    whatsAppConnection: {
+      upsert: vi.fn(async () => ({
+        id: 1,
+        provider: 'INHOUSE',
+        baseUrl: 'https://lead.example.com/api',
+        profileId: 'lfc',
+        apiKeyEnc: 'enc',
+        metaPhoneNumberId: '',
+        metaWabaId: '',
+        metaApiVersion: 'v23.0',
+        metaAccessTokenEnc: null,
+        sendRatePerSecond: 10,
+        sendWindowStartHour: 9,
+        sendWindowEndHour: 21,
+        lastTestAt: new Date(),
+        lastTestOk: false,
+        lastTestMessage: 'Outbound failed',
+      })),
+    },
+    auditLog: {
+      create: vi.fn(async ({ data }: any) => {
+        const row = { id: `log_${auditLogs.length + 1}`, createdAt: new Date(), ...data };
+        auditLogs.unshift(row);
+        return row;
+      }),
+      findMany: vi.fn(async () => auditLogs),
+    },
+  };
+  const audit: any = {
+    log: vi.fn(async (actorId: string | null, action: string, entity: string, entityId: string | null, data?: any) => {
+      await prisma.auditLog.create({ data: { actorId, action, entity, entityId, data } });
+    }),
+  };
+
+  return {
+    validApiKey,
+    guard: new ApiKeyGuard(prisma),
+    ctrl: new IntegrationApiController(prisma, audit),
+    conn: new ConnectionService(prisma, audit),
+    recipients,
+    auditLogs,
+  };
+}
+
+function makeCtx(headers: Record<string, string>) {
+  const lower = Object.fromEntries(Object.entries(headers).map(([k, v]) => [k.toLowerCase(), v]));
+  return {
+    switchToHttp: () => ({
+      getRequest: () => ({
+        get: (name: string) => lower[name.toLowerCase()],
+      }),
+    }),
+  } as any;
+}
+
+describe('Lead WhatsApp webhook verification & integration', () => {
+  it('enforces API key or webhook secret authentication and rejects invalid requests', async () => {
+    const { guard, validApiKey } = makeHarness();
+
+    await expect(guard.canActivate(makeCtx({}))).rejects.toMatchObject({ status: 401 });
+    await expect(guard.canActivate(makeCtx({ authorization: 'Bearer wrong' }))).rejects.toMatchObject({ status: 401 });
+
+    expect(await guard.canActivate(makeCtx({ authorization: `Bearer ${validApiKey}` }))).toBe(true);
+    expect(await guard.canActivate(makeCtx({ 'x-api-key': validApiKey }))).toBe(true);
+    expect(await guard.canActivate(makeCtx({ 'x-webhook-secret': 'lead-webhook-secret-at-least-16' }))).toBe(true);
+  });
+
+  it('accepts Lead webhook.test and delivery status events, logs them, and keeps outbound test separate', async () => {
+    const { ctrl, conn, recipients } = makeHarness();
+
+    const testRes = await ctrl.webhook({ event: 'webhook.test', timestamp: '2026-11-30T05:50:00Z' });
+    expect(testRes).toMatchObject({ ok: true, event: 'webhook.test' });
+
+    const delivered = await ctrl.webhook({ event: 'message.delivered', data: { messageId: 'wamid_1' } });
+    expect(delivered).toEqual({ ok: true, known: true, applied: true });
+    expect(recipients.get('wamid_1').status).toBe('DELIVERED');
+
+    await expect(ctrl.webhook({ event: 'unknown.event' })).rejects.toMatchObject({ status: 400 });
+
+    const dto = await conn.get();
+    expect(dto.callbackBaseUrl).toBe('https://api.example.com/api/integrations/v1');
+    expect(dto.lastTestOk).toBe(false); // Outbound test stays independent
+    expect(dto.lastWebhookOk).toBe(false); // Latest event was unknown.event failure
+    expect(dto.webhookLogs).toHaveLength(3);
+  });
+});

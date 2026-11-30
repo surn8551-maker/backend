@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import type { WhatsAppConnection } from '@prisma/client';
-import type { ConnectionDto, ConnectionInput, TemplateInfo } from '../../shared';
+import type { ConnectionDto, ConnectionInput, TemplateInfo, WebhookLogEntry } from '../../shared';
 import { PrismaService } from '../../prisma/prisma.service';
 import { AuditService } from '../../common/audit.service';
 import { appError } from '../../common/errors';
@@ -16,7 +16,33 @@ export class ConnectionService {
     return this.prisma.whatsAppConnection.upsert({ where: { id: 1 }, update: {}, create: { id: 1 } });
   }
 
-  toDto(c: WhatsAppConnection): ConnectionDto {
+  private callbackBaseUrl(): string {
+    const origin = (config.PUBLIC_API_ORIGIN ?? config.RENDER_EXTERNAL_URL ?? config.WEB_ORIGIN).replace(/\/+$/, '');
+    return `${origin}/api/integrations/v1`;
+  }
+
+  private async readWebhookLogs(): Promise<WebhookLogEntry[]> {
+    const rows = await this.prisma.auditLog.findMany({
+      where: { entity: 'WhatsAppConnection', action: { in: ['whatsapp.webhook', 'whatsapp.webhook_error'] } },
+      orderBy: { createdAt: 'desc' },
+      take: 15,
+    });
+    return rows.map((r) => {
+      const d = (r.data && typeof r.data === 'object' ? r.data : {}) as Record<string, unknown>;
+      return {
+        id: r.id,
+        at: r.createdAt.toISOString(),
+        ok: r.action === 'whatsapp.webhook' && d.ok !== false,
+        event: typeof d.event === 'string' ? d.event : 'webhook',
+        status: typeof d.status === 'string' ? d.status : null,
+        messageId: typeof d.messageId === 'string' ? d.messageId : null,
+        detail: typeof d.detail === 'string' ? d.detail : typeof d.error === 'string' ? d.error : 'Received',
+      };
+    });
+  }
+
+  toDto(c: WhatsAppConnection, webhookLogs?: WebhookLogEntry[]): ConnectionDto {
+    const latest = webhookLogs?.[0];
     return {
       provider: c.provider,
       baseUrl: c.baseUrl,
@@ -32,13 +58,23 @@ export class ConnectionService {
       lastTestAt: c.lastTestAt?.toISOString() ?? null,
       lastTestOk: c.lastTestOk,
       lastTestMessage: c.lastTestMessage,
-      callbackBaseUrl: `${config.WEB_ORIGIN}/api/integrations/v1`,
+      callbackBaseUrl: this.callbackBaseUrl(),
       activeOtpTemplate: config.WHATSAPP_OTP_TEMPLATE ?? null,
+      ...(webhookLogs
+        ? {
+            lastWebhookAt: latest?.at ?? null,
+            lastWebhookOk: latest ? latest.ok : null,
+            lastWebhookEvent: latest?.event ?? null,
+            lastWebhookMessage: latest?.detail ?? null,
+            webhookLogs,
+          }
+        : {}),
     };
   }
 
   async get(): Promise<ConnectionDto> {
-    return this.toDto(await this.getRow());
+    const [row, logs] = await Promise.all([this.getRow(), this.readWebhookLogs()]);
+    return this.toDto(row, logs);
   }
 
   async save(input: ConnectionInput, actorId: string): Promise<ConnectionDto> {
