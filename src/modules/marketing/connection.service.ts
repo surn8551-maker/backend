@@ -33,6 +33,7 @@ export class ConnectionService {
       lastTestOk: c.lastTestOk,
       lastTestMessage: c.lastTestMessage,
       callbackBaseUrl: `${config.WEB_ORIGIN}/api/integrations/v1`,
+      activeOtpTemplate: config.WHATSAPP_OTP_TEMPLATE ?? null,
     };
   }
 

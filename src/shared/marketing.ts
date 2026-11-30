@@ -63,6 +63,8 @@ export interface ConnectionDto {
   lastTestMessage: string | null;
   /** Public URL your tool should send delivery/opt-out callbacks to. */
   callbackBaseUrl: string;
+  /** Currently configured backend OTP template name (from WHATSAPP_OTP_TEMPLATE), if any. */
+  activeOtpTemplate?: string | null;
 }
 
 export interface TemplateInfo {
