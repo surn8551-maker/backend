@@ -1,3 +1,4 @@
+import { Logger } from '@nestjs/common';
 import type { TemplateInfo } from '../../shared';
 
 /**
@@ -31,13 +32,23 @@ export class ProviderError extends Error {
 }
 
 const TIMEOUT_MS = 15_000;
+const providerLog = new Logger('WhatsAppProvider');
 
 async function call(url: string, init: RequestInit & { token: string }): Promise<unknown> {
   let res: Response;
+  const method = init.method ?? 'GET';
+  const headers: Record<string, string> = {
+    authorization: `Bearer ${init.token}`,
+    accept: 'application/json',
+    'user-agent': 'LakhanFoodCorner/1.0',
+    ...(init.body ? { 'content-type': 'application/json' } : {}),
+    ...(init.headers as Record<string, string> | undefined),
+  };
   try {
     res = await fetch(url, {
       ...init,
-      headers: { authorization: `Bearer ${init.token}`, 'content-type': 'application/json', accept: 'application/json', ...(init.headers ?? {}) },
+      method,
+      headers,
       signal: AbortSignal.timeout(TIMEOUT_MS),
     });
   } catch (e) {
@@ -51,9 +62,17 @@ async function call(url: string, init: RequestInit & { token: string }): Promise
     body = text.slice(0, 300);
   }
   if (!res.ok) {
-    const b = body as { error?: { message?: string } | string; message?: string } | null;
-    const msg = (typeof b?.error === 'object' ? b.error?.message : b?.error) ?? b?.message ?? `HTTP ${res.status}`;
-    const hint = res.status === 404 ? ` (${init.method ?? 'GET'} ${new URL(url).pathname} — verify API Base URL)` : '';
+    const server = res.headers.get('server') ?? undefined;
+    const cfRay = res.headers.get('cf-ray') ?? undefined;
+    const contentType = res.headers.get('content-type') ?? undefined;
+    const parsedUrl = new URL(url);
+    providerLog.warn(
+      `Upstream ${method} ${parsedUrl.origin}${parsedUrl.pathname} failed with HTTP ${res.status} (server=${server ?? 'unknown'}, cf-ray=${cfRay ?? 'none'}, content-type=${contentType ?? 'unknown'})`,
+    );
+    const b = typeof body === 'object' && body !== null ? (body as { error?: { message?: string } | string; message?: string | string[] }) : null;
+    const rawMsg = (typeof b?.error === 'object' ? b.error?.message : b?.error) ?? (Array.isArray(b?.message) ? b.message.join('; ') : b?.message);
+    const msg = rawMsg ?? `HTTP ${res.status}${server ? ` (${server}${cfRay ? ` · cf-ray ${cfRay}` : ''})` : ''}`;
+    const hint = res.status === 404 ? ` (${method} ${parsedUrl.pathname} — verify API Base URL)` : '';
     throw new ProviderError(`${String(msg).slice(0, 220)}${hint}`.slice(0, 300), res.status === 429 || res.status >= 500, res.status);
   }
   return body;
