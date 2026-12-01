@@ -22,7 +22,7 @@ export interface SendTemplateArgs {
 export interface MessagingPort {
   test(): Promise<string>;
   listTemplates(): Promise<TemplateInfo[]>;
-  sendTemplate(args: SendTemplateArgs): Promise<{ messageId: string }>;
+  sendTemplate(args: SendTemplateArgs): Promise<{ messageId: string; status?: string }>;
 }
 
 export class ProviderError extends Error {
@@ -160,7 +160,7 @@ export class InHouseProvider implements MessagingPort {
       .filter((t) => Boolean(t.name));
   }
 
-  async sendTemplate(a: SendTemplateArgs): Promise<{ messageId: string }> {
+  async sendTemplate(a: SendTemplateArgs): Promise<{ messageId: string; status?: string }> {
     const b = (await call(this.url('/ext/v1/messages/template'), {
       method: 'POST',
       token: this.apiKey,
@@ -188,7 +188,8 @@ export class InHouseProvider implements MessagingPort {
     }
     const messageId = b?.messageId ?? b?.data?.messageId ?? b?.id ?? b?.data?.id;
     if (!messageId) throw new ProviderError('The WhatsApp tool did not return a messageId', false);
-    return { messageId: String(messageId) };
+    const status = b?.data?.status ?? b?.status;
+    return { messageId: String(messageId), ...(status ? { status: String(status) } : {}) };
   }
 }
 
@@ -232,7 +233,7 @@ export class MetaCloudProvider implements MessagingPort {
     });
   }
 
-  async sendTemplate(a: SendTemplateArgs): Promise<{ messageId: string }> {
+  async sendTemplate(a: SendTemplateArgs): Promise<{ messageId: string; status?: string }> {
     const components: unknown[] = [];
     if (a.headerImageUrl) components.push({ type: 'header', parameters: [{ type: 'image', image: { link: a.headerImageUrl } }] });
     if (a.bodyParams.length) components.push({ type: 'body', parameters: a.bodyParams.map((text) => ({ type: 'text', text })) });

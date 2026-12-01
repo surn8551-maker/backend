@@ -1,9 +1,10 @@
-import { Global, HttpException, Inject, Injectable, Logger, Module } from '@nestjs/common';
+import { Global, HttpException, Inject, Injectable, Logger, Module, Optional } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
 import nodemailer, { type Transporter } from 'nodemailer';
-import { formatINR, toWaId } from '../../shared';
+import { formatINR, maskPhone, toWaId } from '../../shared';
 import { config } from '../../config';
 import { appError } from '../../common/errors';
+import { AuditService } from '../../common/audit.service';
 import { ConnectionService } from '../marketing/connection.service';
 import { ProviderError } from '../marketing/providers';
 import { MarketingModule } from '../marketing/marketing.module';
@@ -30,8 +31,14 @@ export interface WhatsAppReceiptArgs {
   billToken: string;
 }
 
+export interface OtpDispatchResult {
+  provider?: string;
+  messageId?: string;
+  status?: string;
+}
+
 export interface WhatsAppProvider {
-  sendOtp(phone: string, code: string, clientRef?: string): Promise<void>;
+  sendOtp(phone: string, code: string, clientRef?: string): Promise<OtpDispatchResult | void>;
   sendText(phone: string, text: string): Promise<void>;
   sendReceipt?(phone: string, args: WhatsAppReceiptArgs): Promise<boolean>;
 }
@@ -39,8 +46,9 @@ export interface WhatsAppProvider {
 /** Development provider: writes messages to the API log instead of sending them. */
 class ConsoleWhatsAppProvider implements WhatsAppProvider {
   private readonly log = new Logger('WhatsApp(console)');
-  async sendOtp(phone: string, code: string) {
+  async sendOtp(phone: string, code: string): Promise<OtpDispatchResult> {
     this.log.log(`OTP for ******${phone.slice(-4)}: ${code}`);
+    return { provider: 'console', status: 'CONSOLE_ONLY' };
   }
   async sendText(phone: string, text: string) {
     this.log.log(`To ******${phone.slice(-4)}: ${text}`);
@@ -72,19 +80,20 @@ export class ConnectionWhatsAppProvider implements WhatsAppProvider {
     private readonly otpLanguage = config.WHATSAPP_OTP_LANGUAGE,
   ) {}
 
-  async sendOtp(phone: string, code: string, clientRef?: string): Promise<void> {
+  async sendOtp(phone: string, code: string, clientRef?: string): Promise<OtpDispatchResult> {
     const tpl = (await this.connection.getOtpTemplate?.()) ?? (this.otpTemplate ? { name: this.otpTemplate, language: this.otpLanguage } : null);
     if (!tpl) {
       throw new Error('WhatsApp OTP template is not configured');
     }
     const port = await this.connection.port();
-    await port.sendTemplate({
+    const res = await port.sendTemplate({
       to: toWaId(phone),
       template: tpl.name,
       language: tpl.language,
       bodyParams: [code],
       clientRef: clientRef ?? `otp_${randomUUID()}`,
     });
+    return { provider: 'connection', messageId: res.messageId, status: res.status ?? 'ACCEPTED' };
   }
 
   async sendReceipt(phone: string, args: WhatsAppReceiptArgs): Promise<boolean> {
@@ -141,16 +150,31 @@ export class NotificationsService {
   constructor(
     @Inject(WHATSAPP) private readonly wa: WhatsAppProvider,
     @Inject(EMAIL_TRANSPORT) private readonly mailer: MailSender | null = null,
+    @Optional() private readonly audit?: AuditService,
   ) {}
 
   /** OTP delivery failure must surface to the user (they cannot proceed). */
   async sendOtp(phone: string, code: string, clientRef?: string): Promise<void> {
     try {
-      await this.wa.sendOtp(phone, code, clientRef);
+      const res = await this.wa.sendOtp(phone, code, clientRef);
+      await this.audit?.log(null, 'whatsapp.otp', 'WhatsAppConnection', '1', {
+        ok: true,
+        provider: res?.provider ?? config.WHATSAPP_PROVIDER,
+        status: res?.status ?? 'ACCEPTED',
+        messageId: res?.messageId ?? null,
+        phoneSuffix: maskPhone(phone),
+      }).catch(() => {});
     } catch (e) {
-      if (e instanceof HttpException) throw e;
       const msg = e instanceof Error ? e.message : 'Unknown error';
-      this.log.error(`OTP send failed for ******${phone.slice(-4)}: ${msg}`);
+      this.log.error(`OTP send failed for ${maskPhone(phone)}: ${msg}`);
+      await this.audit?.log(null, 'whatsapp.otp', 'WhatsAppConnection', '1', {
+        ok: false,
+        provider: config.WHATSAPP_PROVIDER,
+        status: e instanceof ProviderError ? `HTTP_${e.status ?? 'ERR'}` : 'ERROR',
+        phoneSuffix: maskPhone(phone),
+        error: msg.slice(0, 200),
+      }).catch(() => {});
+      if (e instanceof HttpException) throw e;
       if (e instanceof ProviderError) {
         if (e.status === 401 || e.status === 403) {
           throw appError(503, 'OTP_SEND_FAILED', 'WhatsApp OTP service rejected authentication. Please contact the restaurant.');
