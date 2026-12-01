@@ -137,4 +137,107 @@ describe('OrdersService.confirmDemoPayment', () => {
       response: { code: 'AMOUNT_MISMATCH' },
     });
   });
+
+  it('dispatches WhatsApp receipt once on confirmed real payment and prevents duplicates', async () => {
+    const baseOrder: any = {
+      id: 'ord_real_1',
+      branchId: 'br_1',
+      customerId: 'cust_real_1',
+      orderNo: 205,
+      type: 'TAKEAWAY',
+      status: 'PLACED',
+      billType: 'NON_GST',
+      couponCode: null,
+      couponDiscountPaise: 0,
+      customerName: 'Priya',
+      customerGstin: null,
+      note: null,
+      subtotalPaise: 25200,
+      discountPaise: 0,
+      taxablePaise: 25200,
+      gstRateBp: 0,
+      cgstPaise: 0,
+      sgstPaise: 0,
+      totalPaise: 25200,
+      paymentStatus: 'UNPAID',
+      printedAt: null,
+      receiptSentAt: null,
+      billToken: 'bt_real_1',
+      cancelReason: null,
+      createdAt: new Date(),
+      paidAt: null,
+      refundedAt: null,
+      readyAt: null,
+      completedAt: null,
+      branch: { id: 'br_1', code: 'LFC', name: 'Lakhan Food Corner' },
+      table: null,
+      customer: { phone: '9876543210', name: 'Priya', email: null },
+      payments: [],
+      invoice: null,
+      items: [],
+    };
+    const notify: any = {
+      sendBill: vi.fn(async () => true),
+      sendPaidOrderEmail: vi.fn(),
+      sendOwnerPaymentAlert: vi.fn(),
+    };
+    const tx: any = {
+      $queryRaw: vi.fn(async () => [{ id: baseOrder.id }]),
+      order: {
+        findUnique: vi.fn(async () => baseOrder),
+        update: vi.fn(async ({ data }: any) => Object.assign(baseOrder, data)),
+      },
+      payment: { create: vi.fn(async ({ data }: any) => (baseOrder.payments = [data])) },
+      invoice: {
+        findUnique: vi.fn(async () => null),
+        create: vi.fn(async ({ data }: any) => (baseOrder.invoice = data)),
+      },
+      invoiceCounter: { upsert: vi.fn(async () => ({ next: 2 })) },
+      orderEvent: { create: vi.fn(async () => ({})) },
+    };
+    const prisma: any = {
+      $transaction: vi.fn(async (fn: any) => fn(tx)),
+      payment: { findUnique: vi.fn(async () => null) },
+      order: {
+        updateMany: vi.fn(async ({ where, data }: any) => {
+          if (where.receiptSentAt === null && baseOrder.receiptSentAt !== null) return { count: 0 };
+          Object.assign(baseOrder, data);
+          return { count: 1 };
+        }),
+      },
+    };
+    const svc = new OrdersService(prisma, {} as any, notify, {} as any, {} as any);
+
+    const paid = await svc.confirmPayment('ord_real_1', {
+      amountPaise: 25200,
+      method: 'UPI',
+      provider: 'counter',
+      providerRef: 'upi_1',
+      recordedBy: 'staff_1',
+    });
+    expect(paid.paymentStatus).toBe('PAID');
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(notify.sendBill).toHaveBeenCalledTimes(1);
+    expect(notify.sendBill).toHaveBeenCalledWith('9876543210', {
+      orderId: 'ord_real_1',
+      customerName: 'Priya',
+      orderNo: 205,
+      totalPaise: 25200,
+      billToken: 'bt_real_1',
+      invoiceNumber: paid.invoiceNumber,
+    });
+
+    // Second attempt on same order is blocked by ORDER_ALREADY_PAID and does not re-send receipt.
+    await expect(
+      svc.confirmPayment('ord_real_1', {
+        amountPaise: 25200,
+        method: 'UPI',
+        provider: 'counter',
+        providerRef: 'upi_2',
+        recordedBy: 'staff_1',
+      }),
+    ).rejects.toMatchObject({ status: 409, response: { code: 'ORDER_ALREADY_PAID' } });
+    expect(notify.sendBill).toHaveBeenCalledTimes(1);
+  });
 });

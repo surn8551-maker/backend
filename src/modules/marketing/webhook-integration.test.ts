@@ -272,4 +272,67 @@ describe('Lead WhatsApp webhook verification & integration', () => {
       await app.close();
     }
   });
+
+  it('validates category and APPROVED status before persisting OTP and receipt templates', async () => {
+    const connRow: any = {
+      id: 1,
+      provider: 'INHOUSE',
+      baseUrl: 'https://api.leadforyourbusiness.com',
+      profileId: '',
+      apiKeyEnc: 'enc',
+      metaPhoneNumberId: '',
+      metaWabaId: '',
+      metaApiVersion: 'v23.0',
+      metaAccessTokenEnc: null,
+      sendRatePerSecond: 10,
+      sendWindowStartHour: 9,
+      sendWindowEndHour: 21,
+      otpTemplateName: null,
+      otpTemplateLanguage: null,
+      receiptTemplateName: null,
+      receiptTemplateLanguage: null,
+      receiptTemplateVarCount: null,
+      lastTestAt: null,
+      lastTestOk: null,
+      lastTestMessage: null,
+    };
+    const prisma: any = {
+      whatsAppConnection: {
+        upsert: vi.fn(async () => connRow),
+        update: vi.fn(async ({ data }: any) => Object.assign(connRow, data)),
+      },
+      auditLog: { create: vi.fn(async () => ({})), findMany: vi.fn(async () => []) },
+    };
+    const audit: any = { log: vi.fn(async () => {}) };
+    const conn = new ConnectionService(prisma, audit);
+    vi.spyOn(conn, 'templates').mockResolvedValue([
+      { name: 'password_reset_otp', language: 'en', category: 'AUTHENTICATION', status: 'APPROVED', body: '*{{1}}*', variableCount: 1, hasImageHeader: false },
+      { name: 'order_confirmed', language: 'en', category: 'UTILITY', status: 'APPROVED', body: 'Hi {{1}} #{{2}} {{3}}', variableCount: 3, hasImageHeader: true },
+      { name: 'promo_offer', language: 'en', category: 'MARKETING', status: 'APPROVED', body: 'Sale', variableCount: 0, hasImageHeader: false },
+    ]);
+
+    // Rejects wrong category for OTP
+    await expect(
+      conn.saveTemplates({ otpTemplateName: 'promo_offer', otpTemplateLanguage: 'en' }, 'staff_1'),
+    ).rejects.toMatchObject({ status: 400, response: { code: 'VALIDATION' } });
+
+    // Rejects wrong category for receipt
+    await expect(
+      conn.saveTemplates({ receiptTemplateName: 'password_reset_otp', receiptTemplateLanguage: 'en' }, 'staff_1'),
+    ).rejects.toMatchObject({ status: 400, response: { code: 'VALIDATION' } });
+
+    // Persists valid approved templates
+    const saved = await conn.saveTemplates(
+      {
+        otpTemplateName: 'password_reset_otp',
+        otpTemplateLanguage: 'en',
+        receiptTemplateName: 'order_confirmed',
+        receiptTemplateLanguage: 'en',
+      },
+      'staff_1',
+    );
+    expect(saved.otpTemplateName).toBe('password_reset_otp');
+    expect(saved.receiptTemplateName).toBe('order_confirmed');
+    expect(connRow.receiptTemplateVarCount).toBe(3);
+  });
 });

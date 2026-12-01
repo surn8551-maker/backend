@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import type { WhatsAppConnection } from '@prisma/client';
-import type { ConnectionDto, ConnectionInput, TemplateInfo, WebhookLogEntry } from '../../shared';
+import type { ConnectionDto, ConnectionInput, SelectedTemplatesInput, TemplateInfo, WebhookLogEntry } from '../../shared';
 import { PrismaService } from '../../prisma/prisma.service';
 import { AuditService } from '../../common/audit.service';
 import { appError } from '../../common/errors';
@@ -59,7 +59,11 @@ export class ConnectionService {
       lastTestOk: c.lastTestOk,
       lastTestMessage: c.lastTestMessage,
       callbackBaseUrl: this.callbackBaseUrl(),
-      activeOtpTemplate: config.WHATSAPP_OTP_TEMPLATE ?? null,
+      activeOtpTemplate: c.otpTemplateName ?? config.WHATSAPP_OTP_TEMPLATE ?? null,
+      otpTemplateName: c.otpTemplateName ?? null,
+      otpTemplateLanguage: c.otpTemplateLanguage ?? null,
+      receiptTemplateName: c.receiptTemplateName ?? null,
+      receiptTemplateLanguage: c.receiptTemplateLanguage ?? null,
       ...(webhookLogs
         ? {
             lastWebhookAt: latest?.at ?? null,
@@ -149,5 +153,68 @@ export class ConnectionService {
       if (e instanceof ProviderError) throw appError(502, 'PROVIDER_ERROR', `WhatsApp service: ${e.message}`);
       throw e;
     }
+  }
+
+  async getOtpTemplate(): Promise<{ name: string; language: string } | null> {
+    const c = await this.getRow();
+    if (c.otpTemplateName) return { name: c.otpTemplateName, language: c.otpTemplateLanguage || 'en' };
+    if (config.WHATSAPP_OTP_TEMPLATE) return { name: config.WHATSAPP_OTP_TEMPLATE, language: config.WHATSAPP_OTP_LANGUAGE };
+    return null;
+  }
+
+  async getReceiptTemplate(): Promise<{ name: string; language: string; variableCount: number } | null> {
+    const c = await this.getRow();
+    if (!c.receiptTemplateName) return null;
+    return {
+      name: c.receiptTemplateName,
+      language: c.receiptTemplateLanguage || 'en',
+      variableCount: c.receiptTemplateVarCount ?? 3,
+    };
+  }
+
+  async saveTemplates(input: SelectedTemplatesInput, actorId: string): Promise<ConnectionDto> {
+    const all = await this.templates();
+    const approved = all.filter((t) => t.status.toUpperCase() === 'APPROVED');
+
+    const match = (name: string | null | undefined, lang: string | null | undefined, requiredCategory: 'AUTHENTICATION' | 'UTILITY', field: string) => {
+      if (!name) return null;
+      const found = approved.find(
+        (t) =>
+          t.name === name &&
+          (!lang || t.language === lang) &&
+          t.category.toUpperCase() === requiredCategory,
+      );
+      if (!found) {
+        throw appError(400, 'VALIDATION', `Select an approved ${requiredCategory} template`, {
+          fieldErrors: { [field]: [`Must be an approved ${requiredCategory} template`] },
+        });
+      }
+      return found;
+    };
+
+    const otp = match(input.otpTemplateName, input.otpTemplateLanguage, 'AUTHENTICATION', 'otpTemplateName');
+    const receipt = match(input.receiptTemplateName, input.receiptTemplateLanguage, 'UTILITY', 'receiptTemplateName');
+
+    const row = await this.prisma.whatsAppConnection.update({
+      where: { id: 1 },
+      data: {
+        ...(input.otpTemplateName !== undefined ? { otpTemplateName: otp?.name ?? null, otpTemplateLanguage: otp?.language ?? null } : {}),
+        ...(input.receiptTemplateName !== undefined
+          ? {
+              receiptTemplateName: receipt?.name ?? null,
+              receiptTemplateLanguage: receipt?.language ?? null,
+              receiptTemplateVarCount: receipt?.variableCount ?? null,
+            }
+          : {}),
+        updatedById: actorId,
+      },
+    });
+    await this.audit.log(actorId, 'whatsapp.templates', 'WhatsAppConnection', '1', {
+      otpTemplateName: row.otpTemplateName,
+      otpTemplateLanguage: row.otpTemplateLanguage,
+      receiptTemplateName: row.receiptTemplateName,
+      receiptTemplateLanguage: row.receiptTemplateLanguage,
+    });
+    return this.toDto(row);
   }
 }

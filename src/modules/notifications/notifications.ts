@@ -20,9 +20,19 @@ import {
  * - "connection": reuses the encrypted WhatsAppConnection (InHouseProvider / MetaCloudProvider)
  * - "disabled": production-safe mode while WhatsApp is postponed (blocks OTP with 503)
  */
+export interface WhatsAppReceiptArgs {
+  orderId: string;
+  orderNo: number;
+  customerName?: string | null;
+  totalPaise: number;
+  invoiceNumber: string;
+  billToken: string;
+}
+
 export interface WhatsAppProvider {
   sendOtp(phone: string, code: string, clientRef?: string): Promise<void>;
   sendText(phone: string, text: string): Promise<void>;
+  sendReceipt?(phone: string, args: WhatsAppReceiptArgs): Promise<boolean>;
 }
 
 /** Development provider: writes messages to the API log instead of sending them. */
@@ -55,23 +65,54 @@ export class ConnectionWhatsAppProvider implements WhatsAppProvider {
   private readonly log = new Logger('WhatsApp(connection)');
 
   constructor(
-    private readonly connection: Pick<ConnectionService, 'port'>,
+    private readonly connection: Pick<ConnectionService, 'port'> &
+      Partial<Pick<ConnectionService, 'getOtpTemplate' | 'getReceiptTemplate'>>,
     private readonly otpTemplate = config.WHATSAPP_OTP_TEMPLATE,
     private readonly otpLanguage = config.WHATSAPP_OTP_LANGUAGE,
   ) {}
 
   async sendOtp(phone: string, code: string, clientRef?: string): Promise<void> {
-    if (!this.otpTemplate) {
-      throw new Error('WHATSAPP_OTP_TEMPLATE is not configured');
+    const tpl = (await this.connection.getOtpTemplate?.()) ?? (this.otpTemplate ? { name: this.otpTemplate, language: this.otpLanguage } : null);
+    if (!tpl) {
+      throw new Error('WhatsApp OTP template is not configured');
     }
     const port = await this.connection.port();
     await port.sendTemplate({
       to: toWaId(phone),
-      template: this.otpTemplate,
-      language: this.otpLanguage,
+      template: tpl.name,
+      language: tpl.language,
       bodyParams: [code],
       clientRef: clientRef ?? `otp_${randomUUID()}`,
     });
+  }
+
+  async sendReceipt(phone: string, args: WhatsAppReceiptArgs): Promise<boolean> {
+    const tpl = await this.connection.getReceiptTemplate?.();
+    if (!tpl) {
+      this.log.warn(`Skipped WhatsApp receipt for order #${args.orderNo} (no approved receipt template selected)`);
+      return false;
+    }
+    const customer = args.customerName?.trim() || 'Customer';
+    const orderRef = `#${args.orderNo}`;
+    const total = formatINR(args.totalPaise);
+    const bodyParams =
+      tpl.variableCount <= 0
+        ? []
+        : tpl.variableCount === 1
+          ? [args.invoiceNumber]
+          : tpl.variableCount === 2
+            ? [customer, orderRef]
+            : [customer, orderRef, total];
+
+    const port = await this.connection.port();
+    await port.sendTemplate({
+      to: toWaId(phone),
+      template: tpl.name,
+      language: tpl.language,
+      bodyParams,
+      clientRef: `receipt_${args.orderId}`,
+    });
+    return true;
   }
 
   async sendText(phone: string, _text: string): Promise<void> {
@@ -175,9 +216,28 @@ export class NotificationsService {
   }
 
   /** Bill/ready messages are best-effort: the order is already valid; failures are logged, not thrown. */
-  async sendBill(phone: string, args: { orderNo: number; totalPaise: number; billToken: string; invoiceNumber: string }) {
+  async sendBill(
+    phone: string,
+    args: { orderId?: string; customerName?: string | null; orderNo: number; totalPaise: number; billToken: string; invoiceNumber: string },
+  ): Promise<boolean> {
+    if (this.wa.sendReceipt && args.orderId) {
+      try {
+        return await this.wa.sendReceipt(phone, {
+          orderId: args.orderId,
+          orderNo: args.orderNo,
+          customerName: args.customerName,
+          totalPaise: args.totalPaise,
+          invoiceNumber: args.invoiceNumber,
+          billToken: args.billToken,
+        });
+      } catch (e) {
+        this.log.error(`WhatsApp receipt failed for order #${args.orderNo} (******${phone.slice(-4)}): ${(e as Error).message}`);
+        return false;
+      }
+    }
     const url = `${config.CUSTOMER_ORIGIN}/bill/${args.billToken}`;
     await this.safe(phone, `Thank you! Order #${args.orderNo} is confirmed. Bill ${args.invoiceNumber} for ${formatINR(args.totalPaise)}: ${url}`);
+    return false;
   }
 
   async sendReady(phone: string, args: { orderNo: number; type: 'DINE_IN' | 'TAKEAWAY' }) {

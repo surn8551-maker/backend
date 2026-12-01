@@ -312,12 +312,7 @@ export class OrdersService {
       });
     });
     // After commit: share the bill on WhatsApp/Email and alert the owner via email (if configured). Failures never undo payment.
-    void this.notify.sendBill(order.customer.phone, {
-      orderNo: order.orderNo,
-      totalPaise: order.totalPaise,
-      billToken: order.billToken,
-      invoiceNumber: order.invoice!.number,
-    });
+    void this.dispatchWhatsAppReceipt(order);
     if (order.customer.email) {
       void this.notify.sendPaidOrderEmail(order.customer.email, {
         branchName: order.branch.name,
@@ -339,6 +334,39 @@ export class OrdersService {
       });
     }
     return toOrderDto(order);
+  }
+
+  /**
+   * Atomically claims receipt dispatch for a confirmed PAID real order so retries never duplicate WhatsApp receipts.
+   * Resets receiptSentAt on delivery failure/skip and logs the failure without affecting payment state.
+   */
+  private async dispatchWhatsAppReceipt(order: OrderRow): Promise<void> {
+    if (order.paymentStatus !== 'PAID' || order.customer.phone.startsWith('demo:') || !order.invoice) return;
+    try {
+      const claimed = await this.prisma.order.updateMany({
+        where: { id: order.id, paymentStatus: 'PAID', receiptSentAt: null },
+        data: { receiptSentAt: new Date() },
+      });
+      if (claimed.count !== 1) return;
+
+      const sent = await this.notify.sendBill(order.customer.phone, {
+        orderId: order.id,
+        customerName: order.customerName ?? order.customer.name,
+        orderNo: order.orderNo,
+        totalPaise: order.totalPaise,
+        billToken: order.billToken,
+        invoiceNumber: order.invoice.number,
+      });
+      if (!sent) {
+        await this.prisma.order.updateMany({
+          where: { id: order.id },
+          data: { receiptSentAt: null },
+        });
+      }
+    } catch (e) {
+      this.log.error(`Receipt dispatch failed for order #${order.orderNo}: ${(e as Error).message}`);
+      await this.prisma.order.updateMany({ where: { id: order.id }, data: { receiptSentAt: null } }).catch(() => {});
+    }
   }
 
   /**

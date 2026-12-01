@@ -336,6 +336,8 @@ model Order {
   refundedById   String?
   /// Set when the shop's printer device claims the order for auto-printing (prints once).
   printedAt      DateTime?
+  /// Set when a WhatsApp receipt is claimed/dispatched after confirmed real payment (prevents duplicates).
+  receiptSentAt  DateTime?
   preparingAt    DateTime?
   readyAt        DateTime?
   completedAt    DateTime?
@@ -630,8 +632,13 @@ model WhatsAppConnection {
   metaAccessTokenEnc  String?
   sendRatePerSecond   Int               @default(10)
   sendWindowStartHour Int               @default(9)
-  sendWindowEndHour   Int               @default(21)
-  lastTestAt          DateTime?
+  sendWindowEndHour       Int               @default(21)
+  otpTemplateName         String?
+  otpTemplateLanguage     String?
+  receiptTemplateName     String?
+  receiptTemplateLanguage String?
+  receiptTemplateVarCount Int?
+  lastTestAt              DateTime?
   lastTestOk          Boolean?
   lastTestMessage     String?
   updatedAt           DateTime          @updatedAt

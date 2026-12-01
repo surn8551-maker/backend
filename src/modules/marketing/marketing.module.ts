@@ -5,10 +5,12 @@ import {
   connectionSchema,
   RECIPIENT_STATUSES,
   scheduleCampaignSchema,
+  selectedTemplatesSchema,
   testSendSchema,
   type AudienceFilter,
   type CampaignInput,
   type ConnectionInput,
+  type SelectedTemplatesInput,
 } from '../../shared';
 import { z } from 'zod';
 import { PrismaService } from '../../prisma/prisma.service';
@@ -66,6 +68,11 @@ export class MarketingController {
   @Get('templates')
   templates() {
     return this.connection.templates();
+  }
+
+  @Put('connection/templates')
+  saveTemplates(@Body(new ZodPipe(selectedTemplatesSchema)) b: SelectedTemplatesInput, @CurrentStaff() s: StaffPrincipal) {
+    return this.connection.saveTemplates(b, s.id);
   }
 
   // ----- Audience -----

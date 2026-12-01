@@ -46,6 +46,14 @@ export const connectionSchema = z
   .refine((c) => c.sendWindowStartHour < c.sendWindowEndHour, { path: ['sendWindowEndHour'], message: 'End must be after start' });
 export type ConnectionInput = z.infer<typeof connectionSchema>;
 
+export const selectedTemplatesSchema = z.object({
+  otpTemplateName: z.string().trim().min(1).max(120).nullable().optional(),
+  otpTemplateLanguage: z.string().trim().min(1).max(32).nullable().optional(),
+  receiptTemplateName: z.string().trim().min(1).max(120).nullable().optional(),
+  receiptTemplateLanguage: z.string().trim().min(1).max(32).nullable().optional(),
+});
+export type SelectedTemplatesInput = z.infer<typeof selectedTemplatesSchema>;
+
 export interface WebhookLogEntry {
   id: string;
   at: string;
@@ -73,8 +81,12 @@ export interface ConnectionDto {
   lastTestMessage: string | null;
   /** Public URL your tool should send delivery/opt-out callbacks to. */
   callbackBaseUrl: string;
-  /** Currently configured backend OTP template name (from WHATSAPP_OTP_TEMPLATE), if any. */
+  /** Currently configured backend OTP template name (persisted selection or WHATSAPP_OTP_TEMPLATE), if any. */
   activeOtpTemplate?: string | null;
+  otpTemplateName?: string | null;
+  otpTemplateLanguage?: string | null;
+  receiptTemplateName?: string | null;
+  receiptTemplateLanguage?: string | null;
   /** Inbound webhook verification status and recent delivery log (separate from outbound Test Connection). */
   lastWebhookAt?: string | null;
   lastWebhookOk?: boolean | null;
