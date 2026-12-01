@@ -137,13 +137,13 @@ export class InHouseProvider implements MessagingPort {
   }
 
   async test(): Promise<string> {
-    const b = await call(this.url('/v1/public/templates?status=APPROVED'), { method: 'GET', token: this.apiKey });
+    const b = await call(this.url('/ext/v1/templates?status=APPROVED'), { method: 'GET', token: this.apiKey });
     const count = extractTemplates(b).length;
     return `Connected to Lead WhatsApp API (${count} approved template${count === 1 ? '' : 's'})`;
   }
 
   async listTemplates(): Promise<TemplateInfo[]> {
-    const b = await call(this.url('/v1/public/templates?status=APPROVED'), { method: 'GET', token: this.apiKey });
+    const b = await call(this.url('/ext/v1/templates?status=APPROVED'), { method: 'GET', token: this.apiKey });
     return extractTemplates(b)
       .map((t) => {
         const body = extractTemplateBody(t);
@@ -161,7 +161,7 @@ export class InHouseProvider implements MessagingPort {
   }
 
   async sendTemplate(a: SendTemplateArgs): Promise<{ messageId: string }> {
-    const b = (await call(this.url('/v1/public/messages/template'), {
+    const b = (await call(this.url('/ext/v1/messages/template'), {
       method: 'POST',
       token: this.apiKey,
       headers: { 'idempotency-key': a.clientRef },

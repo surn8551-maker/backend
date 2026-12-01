@@ -151,7 +151,7 @@ describe('Lead WhatsApp webhook verification & integration', () => {
     globalThis.fetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
       const url = typeof input === 'string' ? input : input.toString();
       calls.push({ url, init: init ?? {} });
-      if (url.endsWith('/v1/public/templates?status=APPROVED')) {
+      if (url.endsWith('/ext/v1/templates?status=APPROVED')) {
         return new Response(
           JSON.stringify({
             data: {
@@ -187,9 +187,9 @@ describe('Lead WhatsApp webhook verification & integration', () => {
       });
       expect(sent).toEqual({ messageId: 'lead_msg_123' });
 
-      expect(calls[0].url).toBe('https://api.leadforyourbusiness.com/v1/public/templates?status=APPROVED');
+      expect(calls[0].url).toBe('https://api.leadforyourbusiness.com/ext/v1/templates?status=APPROVED');
       expect((calls[0].init.headers as Record<string, string>).authorization).toBe('Bearer lead_secret_key');
-      expect(calls[2].url).toBe('https://api.leadforyourbusiness.com/v1/public/messages/template');
+      expect(calls[2].url).toBe('https://api.leadforyourbusiness.com/ext/v1/messages/template');
       expect(JSON.parse(String(calls[2].init.body))).toEqual({
         phoneNumber: '919876543210',
         templateName: 'lfc_otp',
