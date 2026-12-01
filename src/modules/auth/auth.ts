@@ -72,7 +72,12 @@ export class CustomerAuthService {
       data: { phone: challengeKey, ip, codeHash: this.hash(challengeKey, code), expiresAt: new Date(Date.now() + OTP_TTL_S * 1000) },
     });
     if (!demoMode && !allowlistedDemo) {
-      await this.notify.sendOtp(phone, code, `otp_${ch.id}`);
+      try {
+        await this.notify.sendOtp(phone, code, `otp_${ch.id}`);
+      } catch (err) {
+        await this.prisma.otpChallenge.updateMany({ where: { id: ch.id, consumedAt: null }, data: { consumedAt: new Date() } }).catch(() => {});
+        throw err;
+      }
     }
     const echoDevCode = demoMode || allowlistedDemo || (config.OTP_DEV_ECHO && config.WHATSAPP_PROVIDER !== 'connection');
     return {

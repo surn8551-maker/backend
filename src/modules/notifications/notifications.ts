@@ -5,6 +5,7 @@ import { formatINR, toWaId } from '../../shared';
 import { config } from '../../config';
 import { appError } from '../../common/errors';
 import { ConnectionService } from '../marketing/connection.service';
+import { ProviderError } from '../marketing/providers';
 import { MarketingModule } from '../marketing/marketing.module';
 import {
   otpEmailTemplate,
@@ -148,7 +149,16 @@ export class NotificationsService {
       await this.wa.sendOtp(phone, code, clientRef);
     } catch (e) {
       if (e instanceof HttpException) throw e;
-      this.log.error(`OTP send failed for ******${phone.slice(-4)}: ${(e as Error).message}`);
+      const msg = e instanceof Error ? e.message : 'Unknown error';
+      this.log.error(`OTP send failed for ******${phone.slice(-4)}: ${msg}`);
+      if (e instanceof ProviderError) {
+        if (e.status === 401 || e.status === 403) {
+          throw appError(503, 'OTP_SEND_FAILED', 'WhatsApp OTP service rejected authentication. Please contact the restaurant.');
+        }
+        if (e.status === 400 || e.status === 404 || e.status === 422 || !e.retryable) {
+          throw appError(503, 'OTP_SEND_FAILED', `Could not send WhatsApp OTP (${msg.slice(0, 140)}).`);
+        }
+      }
       throw appError(503, 'OTP_SEND_FAILED', 'Could not send the code right now. Please try again shortly.');
     }
   }

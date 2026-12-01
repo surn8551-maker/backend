@@ -172,7 +172,20 @@ export class InHouseProvider implements MessagingPort {
         variables: a.bodyParams,
         localMessageId: a.clientRef,
       }),
-    })) as { messageId?: string; id?: string; data?: { messageId?: string; id?: string } } | null;
+    })) as {
+      success?: boolean;
+      ok?: boolean;
+      status?: string;
+      error?: string | { message?: string };
+      message?: string;
+      messageId?: string;
+      id?: string;
+      data?: { messageId?: string; id?: string; status?: string; error?: string };
+    } | null;
+    if (b?.success === false || b?.ok === false || b?.status === 'failed' || b?.data?.status === 'failed') {
+      const errMsg = (typeof b.error === 'object' ? b.error?.message : b.error) ?? b.data?.error ?? b.message ?? 'WhatsApp provider rejected the message';
+      throw new ProviderError(String(errMsg).slice(0, 220), false);
+    }
     const messageId = b?.messageId ?? b?.data?.messageId ?? b?.id ?? b?.data?.id;
     if (!messageId) throw new ProviderError('The WhatsApp tool did not return a messageId', false);
     return { messageId: String(messageId) };

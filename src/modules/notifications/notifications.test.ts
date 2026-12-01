@@ -163,4 +163,28 @@ describe('ConnectionWhatsAppProvider & NotificationsService', () => {
       }),
     ).resolves.toBe(false);
   });
+
+  it('surfaces non-retryable ProviderError details on OTP failure without exposing the OTP code', async () => {
+    const { ProviderError } = await import('../marketing/providers');
+    const svc = new NotificationsService(
+      new ConnectionWhatsAppProvider({
+        port: async () => ({
+          test: async () => 'ok',
+          listTemplates: async () => [],
+          sendTemplate: async () => {
+            throw new ProviderError('Template language mismatch', false, 400);
+          },
+        }),
+        getOtpTemplate: async () => ({ name: 'password_reset_otp', language: 'en' }),
+      }),
+    );
+
+    await expect(svc.sendOtp('9876543210', '998877', 'otp_err')).rejects.toMatchObject({
+      status: 503,
+      response: {
+        code: 'OTP_SEND_FAILED',
+        message: 'Could not send WhatsApp OTP (Template language mismatch).',
+      },
+    });
+  });
 });
