@@ -74,11 +74,12 @@ export class CustomerAuthService {
     if (!demoMode && !allowlistedDemo) {
       await this.notify.sendOtp(phone, code, `otp_${ch.id}`);
     }
+    const echoDevCode = demoMode || allowlistedDemo || (config.OTP_DEV_ECHO && config.WHATSAPP_PROVIDER !== 'connection');
     return {
       sent: true,
       expiresInSeconds: OTP_TTL_S,
       resendAfterSeconds: OTP_RESEND_S,
-      ...(config.OTP_DEV_ECHO || demoMode || allowlistedDemo ? { devCode: code } : {}),
+      ...(echoDevCode ? { devCode: code } : {}),
     };
   }
 
