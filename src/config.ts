@@ -125,7 +125,13 @@ const schema = z
       ctx.addIssue({ code: 'custom', path: ['DEMO_OTP_KEY'], message: 'must be set (min 16 chars) when DEMO_OTP_ENABLED=true in production' });
     }
     if (c.PAYMENT_PROVIDER === 'mock') ctx.addIssue({ code: 'custom', path: ['PAYMENT_PROVIDER'], message: 'mock is not allowed in production' });
-    if (c.WHATSAPP_PROVIDER === 'console') ctx.addIssue({ code: 'custom', path: ['WHATSAPP_PROVIDER'], message: 'console provider is not allowed in production; set WHATSAPP_PROVIDER=connection or disabled' });
+    if (c.WHATSAPP_PROVIDER !== 'connection') {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['WHATSAPP_PROVIDER'],
+        message: 'must be set to "connection" in production for real WhatsApp OTP',
+      });
+    }
     if (!c.COOKIE_SECURE) ctx.addIssue({ code: 'custom', path: ['COOKIE_SECURE'], message: 'must be true in production (HTTPS)' });
     if (c.DATA_ENCRYPTION_KEY === DEV_ENCRYPTION_KEY)
       ctx.addIssue({ code: 'custom', path: ['DATA_ENCRYPTION_KEY'], message: 'replace the example key' });
