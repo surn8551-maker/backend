@@ -185,7 +185,7 @@ describe('Lead WhatsApp webhook verification & integration', () => {
         bodyParams: ['123456'],
         clientRef: 'local_ref_1',
       });
-      expect(sent).toEqual({ messageId: 'lead_msg_123' });
+      expect(sent).toEqual({ messageId: 'lead_msg_123', httpStatus: 200 });
 
       expect(calls[0].url).toBe('https://api.leadforyourbusiness.com/ext/v1/templates?status=APPROVED');
       expect((calls[0].init.headers as Record<string, string>).authorization).toBe('Bearer lead_secret_key');
