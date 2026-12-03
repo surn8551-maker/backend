@@ -34,6 +34,8 @@ export interface WhatsAppReceiptArgs {
 export interface OtpDispatchResult {
   provider?: string;
   messageId?: string;
+  localMessageId?: string;
+  httpStatus?: number;
   status?: string;
 }
 
@@ -85,15 +87,22 @@ export class ConnectionWhatsAppProvider implements WhatsAppProvider {
     if (!tpl) {
       throw new Error('WhatsApp OTP template is not configured');
     }
+    const localMessageId = clientRef ?? `otp_${randomUUID()}`;
     const port = await this.connection.port();
     const res = await port.sendTemplate({
       to: toWaId(phone),
       template: tpl.name,
       language: tpl.language,
       bodyParams: [code],
-      clientRef: clientRef ?? `otp_${randomUUID()}`,
+      clientRef: localMessageId,
     });
-    return { provider: 'connection', messageId: res.messageId, status: res.status ?? 'ACCEPTED' };
+    return {
+      provider: 'connection',
+      messageId: res.messageId,
+      localMessageId,
+      ...(res.httpStatus !== undefined ? { httpStatus: res.httpStatus } : {}),
+      status: res.status ?? 'ACCEPTED',
+    };
   }
 
   async sendReceipt(phone: string, args: WhatsAppReceiptArgs): Promise<boolean> {
@@ -155,23 +164,55 @@ export class NotificationsService {
 
   /** OTP delivery failure must surface to the user (they cannot proceed). */
   async sendOtp(phone: string, code: string, clientRef?: string): Promise<void> {
+    const timestamp = new Date().toISOString();
+    const phoneSuffix = maskPhone(phone);
     try {
       const res = await this.wa.sendOtp(phone, code, clientRef);
+      const localMessageId = res?.localMessageId ?? clientRef ?? null;
+      this.log.log(
+        JSON.stringify({
+          event: 'whatsapp.otp.dispatched',
+          timestamp,
+          provider: res?.provider ?? config.WHATSAPP_PROVIDER,
+          httpStatus: res?.httpStatus ?? null,
+          status: res?.status ?? 'ACCEPTED',
+          messageId: res?.messageId ?? null,
+          localMessageId,
+          phoneSuffix,
+        }),
+      );
       await this.audit?.log(null, 'whatsapp.otp', 'WhatsAppConnection', '1', {
         ok: true,
         provider: res?.provider ?? config.WHATSAPP_PROVIDER,
+        httpStatus: res?.httpStatus ?? null,
         status: res?.status ?? 'ACCEPTED',
         messageId: res?.messageId ?? null,
-        phoneSuffix: maskPhone(phone),
+        localMessageId,
+        phoneSuffix,
       }).catch(() => {});
     } catch (e) {
       const msg = e instanceof Error ? e.message : 'Unknown error';
-      this.log.error(`OTP send failed for ${maskPhone(phone)}: ${msg}`);
+      const pe = e instanceof ProviderError ? e : null;
+      this.log.error(
+        JSON.stringify({
+          event: 'whatsapp.otp.failed',
+          timestamp,
+          provider: config.WHATSAPP_PROVIDER,
+          httpStatus: pe?.status ?? null,
+          leadErrorCode: pe?.errorCode ?? null,
+          leadErrorMessage: msg.slice(0, 200),
+          localMessageId: clientRef ?? null,
+          phoneSuffix,
+        }),
+      );
       await this.audit?.log(null, 'whatsapp.otp', 'WhatsAppConnection', '1', {
         ok: false,
         provider: config.WHATSAPP_PROVIDER,
-        status: e instanceof ProviderError ? `HTTP_${e.status ?? 'ERR'}` : 'ERROR',
-        phoneSuffix: maskPhone(phone),
+        httpStatus: pe?.status ?? null,
+        leadErrorCode: pe?.errorCode ?? null,
+        status: pe ? `HTTP_${pe.status ?? 'ERR'}` : 'ERROR',
+        localMessageId: clientRef ?? null,
+        phoneSuffix,
         error: msg.slice(0, 200),
       }).catch(() => {});
       if (e instanceof HttpException) throw e;

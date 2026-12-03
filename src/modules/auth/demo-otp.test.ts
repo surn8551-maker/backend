@@ -61,35 +61,30 @@ function makeAuthService() {
   return { svc: new CustomerAuthService(prisma, notify), notify, challenges, customers };
 }
 
-describe('CustomerAuthService protected random-number Demo OTP mode', () => {
-  it('accepts any two valid 10-digit numbers with valid demoKey, isolates demo customers under demo:<phone>, and verifies OTPs', async () => {
+describe('CustomerAuthService real WhatsApp OTP enforcement', () => {
+  it('ignores demoKey and allowlisted phones, never exposes devCode, and always sends via notify.sendOtp', async () => {
     const { svc, notify, customers } = makeAuthService();
     const demoKey = 'demo-access-key-at-least-16-chars';
 
-    for (const phone of ['9123456789', '9811122233']) {
-      const res = await svc.requestOtp(phone, '127.0.0.1', demoKey);
-      expect(res.sent).toBe(true);
-      expect(res.devCode).toMatch(/^\d{6}$/);
-
-      await expect(
-        svc.verifyOtp({ phone, code: res.devCode === '000000' ? '111111' : '000000', consent: true, marketingOptIn: false }, demoKey),
-      ).rejects.toThrow(/Incorrect code/);
-
-      const demoCust = await svc.verifyOtp({ phone, code: res.devCode!, consent: true, marketingOptIn: false }, demoKey);
-      expect(demoCust.phone).toBe(`demo:${phone}`);
-      expect(demoCust.id).not.toBe('real_cust_1');
-    }
-
-    expect(notify.sendOtp).not.toHaveBeenCalled();
-    expect(customers.get('9123456789')?.id).toBe('real_cust_1');
-  });
-
-  it('never exposes devCode and still calls notify.sendOtp when demoKey is missing or wrong for non-allowlisted phones', async () => {
-    const { svc, notify } = makeAuthService();
-    const res1 = await svc.requestOtp('9123456789', '127.0.0.1');
-    const res2 = await svc.requestOtp('9123456789', '127.0.0.1', 'wrong-key');
+    const res1 = await svc.requestOtp('9123456789', '127.0.0.1', demoKey);
+    expect(res1.sent).toBe(true);
     expect(res1).not.toHaveProperty('devCode');
+
+    const res2 = await svc.requestOtp('9876543210', '127.0.0.1', demoKey);
+    expect(res2.sent).toBe(true);
     expect(res2).not.toHaveProperty('devCode');
+
     expect(notify.sendOtp).toHaveBeenCalledTimes(2);
+    const [, sentCode] = notify.sendOtp.mock.calls[0]!;
+    expect(sentCode).toMatch(/^\d{6}$/);
+
+    await expect(
+      svc.verifyOtp({ phone: '9123456789', code: sentCode === '000000' ? '111111' : '000000', consent: true, marketingOptIn: false }, demoKey),
+    ).rejects.toThrow(/Incorrect code/);
+
+    const cust = await svc.verifyOtp({ phone: '9123456789', code: sentCode, consent: true, marketingOptIn: false }, demoKey);
+    expect(cust.phone).toBe('9123456789');
+    expect(cust.id).toBe('real_cust_1');
+    expect(customers.has('demo:9123456789')).toBe(false);
   });
 });

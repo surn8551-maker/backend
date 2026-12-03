@@ -19,14 +19,25 @@ export interface SendTemplateArgs {
   clientRef: string;
 }
 
+export interface SendTemplateResult {
+  messageId: string;
+  status?: string;
+  httpStatus?: number;
+}
+
 export interface MessagingPort {
   test(): Promise<string>;
   listTemplates(): Promise<TemplateInfo[]>;
-  sendTemplate(args: SendTemplateArgs): Promise<{ messageId: string; status?: string }>;
+  sendTemplate(args: SendTemplateArgs): Promise<SendTemplateResult>;
 }
 
 export class ProviderError extends Error {
-  constructor(message: string, readonly retryable: boolean, readonly status?: number) {
+  constructor(
+    message: string,
+    readonly retryable: boolean,
+    readonly status?: number,
+    readonly errorCode?: string,
+  ) {
     super(message);
   }
 }
@@ -34,7 +45,7 @@ export class ProviderError extends Error {
 const TIMEOUT_MS = 15_000;
 const providerLog = new Logger('WhatsAppProvider');
 
-async function call(url: string, init: RequestInit & { token: string }): Promise<unknown> {
+async function callWithMeta(url: string, init: RequestInit & { token: string }): Promise<{ status: number; body: unknown }> {
   let res: Response;
   const method = init.method ?? 'GET';
   const headers: Record<string, string> = {
@@ -69,12 +80,25 @@ async function call(url: string, init: RequestInit & { token: string }): Promise
     providerLog.warn(
       `Upstream ${method} ${parsedUrl.origin}${parsedUrl.pathname} failed with HTTP ${res.status} (server=${server ?? 'unknown'}, cf-ray=${cfRay ?? 'none'}, content-type=${contentType ?? 'unknown'})`,
     );
-    const b = typeof body === 'object' && body !== null ? (body as { error?: { message?: string } | string; message?: string | string[] }) : null;
+    const b = typeof body === 'object' && body !== null
+      ? (body as { error?: { message?: string; code?: string | number } | string; code?: string | number; message?: string | string[] })
+      : null;
+    const rawCode = (typeof b?.error === 'object' ? b.error?.code : undefined) ?? b?.code;
     const rawMsg = (typeof b?.error === 'object' ? b.error?.message : b?.error) ?? (Array.isArray(b?.message) ? b.message.join('; ') : b?.message);
     const msg = rawMsg ?? `HTTP ${res.status}${server ? ` (${server}${cfRay ? ` · cf-ray ${cfRay}` : ''})` : ''}`;
     const hint = res.status === 404 ? ` (${method} ${parsedUrl.pathname} — verify API Base URL)` : '';
-    throw new ProviderError(`${String(msg).slice(0, 220)}${hint}`.slice(0, 300), res.status === 429 || res.status >= 500, res.status);
+    throw new ProviderError(
+      `${String(msg).slice(0, 220)}${hint}`.slice(0, 300),
+      res.status === 429 || res.status >= 500,
+      res.status,
+      rawCode !== undefined ? String(rawCode) : undefined,
+    );
   }
+  return { status: res.status, body };
+}
+
+async function call(url: string, init: RequestInit & { token: string }): Promise<unknown> {
+  const { body } = await callWithMeta(url, init);
   return body;
 }
 
@@ -160,36 +184,97 @@ export class InHouseProvider implements MessagingPort {
       .filter((t) => Boolean(t.name));
   }
 
-  async sendTemplate(a: SendTemplateArgs): Promise<{ messageId: string; status?: string }> {
-    const b = (await call(this.url('/ext/v1/messages/template'), {
-      method: 'POST',
-      token: this.apiKey,
-      headers: { 'idempotency-key': a.clientRef },
-      body: JSON.stringify({
-        phoneNumber: a.to,
-        templateName: a.template,
-        language: a.language,
-        variables: a.bodyParams,
-        localMessageId: a.clientRef,
-      }),
-    })) as {
+  async sendTemplate(a: SendTemplateArgs): Promise<SendTemplateResult> {
+    const phoneSuffix = `******${a.to.slice(-4)}`;
+    let httpStatus: number;
+    let raw: unknown;
+    try {
+      const res = await callWithMeta(this.url('/ext/v1/messages/template'), {
+        method: 'POST',
+        token: this.apiKey,
+        headers: { 'idempotency-key': a.clientRef },
+        body: JSON.stringify({
+          phoneNumber: a.to,
+          templateName: a.template,
+          language: a.language,
+          variables: a.bodyParams,
+          localMessageId: a.clientRef,
+        }),
+      });
+      httpStatus = res.status;
+      raw = res.body;
+    } catch (e) {
+      const pe = e instanceof ProviderError ? e : null;
+      providerLog.error(
+        JSON.stringify({
+          event: 'whatsapp.lead.send_error',
+          timestamp: new Date().toISOString(),
+          template: a.template,
+          localMessageId: a.clientRef,
+          phoneSuffix,
+          httpStatus: pe?.status ?? null,
+          leadErrorCode: pe?.errorCode ?? null,
+          leadErrorMessage: e instanceof Error ? e.message : 'Unknown error',
+        }),
+      );
+      throw e;
+    }
+    const b = raw as {
       success?: boolean;
       ok?: boolean;
       status?: string;
-      error?: string | { message?: string };
+      code?: string | number;
+      error?: string | { message?: string; code?: string | number };
       message?: string;
       messageId?: string;
       id?: string;
-      data?: { messageId?: string; id?: string; status?: string; error?: string };
+      data?: { messageId?: string; id?: string; status?: string; error?: string; code?: string | number };
     } | null;
     if (b?.success === false || b?.ok === false || b?.status === 'failed' || b?.data?.status === 'failed') {
+      const errCode = (typeof b.error === 'object' ? b.error?.code : undefined) ?? b.data?.code ?? b.code;
       const errMsg = (typeof b.error === 'object' ? b.error?.message : b.error) ?? b.data?.error ?? b.message ?? 'WhatsApp provider rejected the message';
-      throw new ProviderError(String(errMsg).slice(0, 220), false);
+      providerLog.error(
+        JSON.stringify({
+          event: 'whatsapp.lead.rejected',
+          timestamp: new Date().toISOString(),
+          template: a.template,
+          localMessageId: a.clientRef,
+          phoneSuffix,
+          httpStatus,
+          leadErrorCode: errCode !== undefined ? String(errCode) : null,
+          leadErrorMessage: String(errMsg).slice(0, 220),
+        }),
+      );
+      throw new ProviderError(String(errMsg).slice(0, 220), false, httpStatus, errCode !== undefined ? String(errCode) : undefined);
     }
     const messageId = b?.messageId ?? b?.data?.messageId ?? b?.id ?? b?.data?.id;
-    if (!messageId) throw new ProviderError('The WhatsApp tool did not return a messageId', false);
+    if (!messageId) {
+      providerLog.error(
+        JSON.stringify({
+          event: 'whatsapp.lead.missing_message_id',
+          timestamp: new Date().toISOString(),
+          template: a.template,
+          localMessageId: a.clientRef,
+          phoneSuffix,
+          httpStatus,
+        }),
+      );
+      throw new ProviderError('The WhatsApp tool did not return a messageId', false, httpStatus);
+    }
     const status = b?.data?.status ?? b?.status;
-    return { messageId: String(messageId), ...(status ? { status: String(status) } : {}) };
+    providerLog.log(
+      JSON.stringify({
+        event: 'whatsapp.lead.accepted',
+        timestamp: new Date().toISOString(),
+        template: a.template,
+        httpStatus,
+        messageId: String(messageId),
+        localMessageId: a.clientRef,
+        status: status ? String(status) : 'ACCEPTED',
+        phoneSuffix,
+      }),
+    );
+    return { messageId: String(messageId), ...(status ? { status: String(status) } : {}), httpStatus };
   }
 }
 

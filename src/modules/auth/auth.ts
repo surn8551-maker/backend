@@ -35,7 +35,7 @@ import {
 import { appError } from '../../common/errors';
 import { ZodPipe } from '../../common/zod.pipe';
 import { verifyPassword } from '../../common/password';
-import { config, isAuthorizedDemoKey } from '../../config';
+import { config } from '../../config';
 
 const OTP_TTL_S = 300;
 const OTP_RESEND_S = 30;
@@ -51,10 +51,8 @@ export class CustomerAuthService {
     return createHmac('sha256', config.JWT_CUSTOMER_SECRET).update(`${phone}:${code}`).digest('hex');
   }
 
-  async requestOtp(phone: string, ip: string, demoKey?: string) {
-    const demoMode = isAuthorizedDemoKey(demoKey);
-    const allowlistedDemo = !demoMode && config.DEMO_OTP_PHONES.includes(phone);
-    const challengeKey = demoMode ? `demo:${phone}` : phone;
+  async requestOtp(phone: string, ip: string, _demoKey?: string) {
+    const challengeKey = phone;
     const since = new Date(Date.now() - 10 * 60_000);
     const [recent, byIp] = await Promise.all([
       this.prisma.otpChallenge.findMany({ where: { phone: challengeKey, createdAt: { gte: since } }, orderBy: { createdAt: 'desc' } }),
@@ -74,26 +72,21 @@ export class CustomerAuthService {
     const ch = await this.prisma.otpChallenge.create({
       data: { phone: challengeKey, ip, codeHash: this.hash(challengeKey, code), expiresAt: new Date(Date.now() + OTP_TTL_S * 1000) },
     });
-    if (!demoMode && !allowlistedDemo) {
-      try {
-        await this.notify.sendOtp(phone, code, `otp_${ch.id}`);
-      } catch (err) {
-        await this.prisma.otpChallenge.updateMany({ where: { id: ch.id, consumedAt: null }, data: { consumedAt: new Date() } }).catch(() => {});
-        throw err;
-      }
+    try {
+      await this.notify.sendOtp(phone, code, `otp_${ch.id}`);
+    } catch (err) {
+      await this.prisma.otpChallenge.updateMany({ where: { id: ch.id, consumedAt: null }, data: { consumedAt: new Date() } }).catch(() => {});
+      throw err;
     }
-    const echoDevCode = demoMode || allowlistedDemo || (config.OTP_DEV_ECHO && config.WHATSAPP_PROVIDER !== 'connection');
     return {
       sent: true,
       expiresInSeconds: OTP_TTL_S,
       resendAfterSeconds: OTP_RESEND_S,
-      ...(echoDevCode ? { devCode: code } : {}),
     };
   }
 
-  async verifyOtp(input: z.infer<typeof verifyOtpSchema>, demoKey?: string) {
-    const demoMode = isAuthorizedDemoKey(demoKey);
-    const key = demoMode ? `demo:${input.phone}` : input.phone;
+  async verifyOtp(input: z.infer<typeof verifyOtpSchema>, _demoKey?: string) {
+    const key = input.phone;
     const ch = await this.prisma.otpChallenge.findFirst({
       where: { phone: key, consumedAt: null, expiresAt: { gt: new Date() } },
       orderBy: { createdAt: 'desc' },

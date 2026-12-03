@@ -1,4 +1,4 @@
-import { Body, CanActivate, Controller, Delete, ExecutionContext, Get, HttpCode, Injectable, Param, Post, Query, type RawBodyRequest, UseGuards } from '@nestjs/common';
+import { Body, CanActivate, Controller, Delete, ExecutionContext, Get, HttpCode, Injectable, Logger, Param, Post, Query, Req, type RawBodyRequest, UseGuards } from '@nestjs/common';
 import type { Request } from 'express';
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import {
@@ -44,6 +44,7 @@ function verifyWebhookSignature(rawBody: Buffer, signatureHeader: string, secret
  */
 @Injectable()
 export class ApiKeyGuard implements CanActivate {
+  private readonly log = new Logger('WhatsAppWebhookAuth');
   constructor(private readonly prisma: PrismaService) {}
 
   async canActivate(ctx: ExecutionContext): Promise<boolean> {
@@ -51,20 +52,36 @@ export class ApiKeyGuard implements CanActivate {
     const signature = req.get('x-webhook-signature')?.trim();
     if (signature) {
       if (!config.LEAD_WEBHOOK_SECRET || !req.rawBody || !verifyWebhookSignature(req.rawBody, signature, config.LEAD_WEBHOOK_SECRET)) {
+        const reason = !config.LEAD_WEBHOOK_SECRET
+          ? 'LEAD_WEBHOOK_SECRET not configured'
+          : !req.rawBody
+            ? 'Missing rawBody for HMAC verification'
+            : 'Invalid X-Webhook-Signature';
+        this.log.warn(JSON.stringify({ event: 'whatsapp.webhook.rejected', timestamp: new Date().toISOString(), path: req.path, reason }));
         throw appError(401, 'UNAUTHENTICATED', 'Invalid webhook signature');
       }
       return true;
     }
     const webhookSecret = req.get('x-webhook-secret')?.trim();
-    if (webhookSecret && config.LEAD_WEBHOOK_SECRET && safeEqualSecret(webhookSecret, config.LEAD_WEBHOOK_SECRET)) {
-      return true;
+    if (webhookSecret) {
+      if (config.LEAD_WEBHOOK_SECRET && safeEqualSecret(webhookSecret, config.LEAD_WEBHOOK_SECRET)) {
+        return true;
+      }
+      this.log.warn(JSON.stringify({ event: 'whatsapp.webhook.rejected', timestamp: new Date().toISOString(), path: req.path, reason: 'Invalid x-webhook-secret' }));
+      throw appError(401, 'UNAUTHENTICATED', 'Invalid webhook secret');
     }
     const bearer = req.get('authorization')?.replace(/^Bearer\s+/i, '').trim();
     const headerKey = req.get('x-api-key')?.trim();
     const raw = bearer || headerKey;
-    if (!raw?.startsWith('lfc_live_')) throw appError(401, 'UNAUTHENTICATED', 'Missing or invalid API key');
+    if (!raw?.startsWith('lfc_live_')) {
+      this.log.warn(JSON.stringify({ event: 'whatsapp.webhook.rejected', timestamp: new Date().toISOString(), path: req.path, reason: 'Missing or invalid API key' }));
+      throw appError(401, 'UNAUTHENTICATED', 'Missing or invalid API key');
+    }
     const key = await this.prisma.integrationApiKey.findUnique({ where: { keyHash: sha256(raw) } });
-    if (!key || key.revokedAt) throw appError(401, 'UNAUTHENTICATED', 'Missing or invalid API key');
+    if (!key || key.revokedAt) {
+      this.log.warn(JSON.stringify({ event: 'whatsapp.webhook.rejected', timestamp: new Date().toISOString(), path: req.path, reason: 'Unknown or revoked API key' }));
+      throw appError(401, 'UNAUTHENTICATED', 'Missing or invalid API key');
+    }
     if (!key.lastUsedAt || Date.now() - key.lastUsedAt.getTime() > 60_000) {
       await this.prisma.integrationApiKey.update({ where: { id: key.id }, data: { lastUsedAt: new Date() } });
     }
@@ -88,6 +105,7 @@ const RANK = { PENDING: 0, SENT: 1, DELIVERED: 2, READ: 3, FAILED: 4, SKIPPED: 4
 @Controller('integrations/v1')
 @UseGuards(ApiKeyGuard)
 export class IntegrationApiController {
+  private readonly log = new Logger('WhatsAppWebhook');
   constructor(private readonly prisma: PrismaService, private readonly audit: AuditService) {}
 
   @Get('ping')
@@ -140,16 +158,37 @@ export class IntegrationApiController {
   /** Unified Lead webhook receiver: accepts webhook.test, delivery status events, and opt-out events. */
   @Post('webhook')
   @HttpCode(200)
-  async webhook(@Body() raw: unknown) {
+  async webhook(@Body() raw: unknown, @Req() req?: Request) {
     const body = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
     const data = (body.data && typeof body.data === 'object' ? body.data : body) as Record<string, unknown>;
     const event = String(body.event ?? body.type ?? '').trim().toLowerCase();
+    const localMessageId =
+      typeof (data.localMessageId ?? data.clientRef ?? body.localMessageId ?? body.clientRef) === 'string'
+        ? String(data.localMessageId ?? data.clientRef ?? body.localMessageId ?? body.clientRef).trim()
+        : null;
+    const correlationId =
+      typeof (data.correlationId ?? body.correlationId) === 'string'
+        ? String(data.correlationId ?? body.correlationId).trim()
+        : (req?.get?.('x-correlation-id') ?? req?.get?.('x-request-id') ?? null);
+    const errObj = data.error && typeof data.error === 'object' ? (data.error as Record<string, unknown>) : null;
+    const providerErrorCode =
+      data.errorCode ?? data.code ?? errObj?.code ?? body.errorCode ?? null;
+    const rawErrMsg =
+      typeof data.error === 'string'
+        ? data.error
+        : typeof errObj?.message === 'string'
+          ? errObj.message
+          : typeof data.reason === 'string'
+            ? data.reason
+            : undefined;
 
     if (event === 'webhook.test' || event === 'test' || event === 'ping') {
+      this.log.log(JSON.stringify({ event: 'whatsapp.webhook.test', timestamp: new Date().toISOString(), correlationId, status: 'VERIFIED' }));
       await this.audit.log(null, 'whatsapp.webhook', 'WhatsAppConnection', '1', {
         ok: true,
         event: 'webhook.test',
         status: 'VERIFIED',
+        correlationId,
         detail: 'Lead webhook.test verified',
       });
       return { ok: true, event: 'webhook.test', receivedAt: new Date().toISOString() };
@@ -161,7 +200,7 @@ export class IntegrationApiController {
     const parsedStatus = integrationStatusSchema.safeParse({
       messageId: rawMessageId,
       status: rawStatus,
-      error: typeof data.error === 'string' ? data.error : undefined,
+      error: rawErrMsg,
       timestamp: typeof (data.timestamp ?? body.timestamp) === 'string' ? (data.timestamp ?? body.timestamp) : undefined,
     });
     if (parsedStatus.success) {
@@ -170,6 +209,7 @@ export class IntegrationApiController {
         parsedStatus.data.status,
         parsedStatus.data.error,
         event || 'message.status',
+        { localMessageId, correlationId, providerErrorCode: providerErrorCode !== null ? String(providerErrorCode) : null },
       );
     }
 
@@ -184,15 +224,30 @@ export class IntegrationApiController {
           ok: true,
           event: event || 'opt.out',
           status: 'OPT_OUT',
+          correlationId,
           detail: `Opt-out processed (known=${res.known})`,
         });
         return res;
       }
     }
 
+    this.log.warn(
+      JSON.stringify({
+        event: 'whatsapp.webhook.invalid_payload',
+        timestamp: new Date().toISOString(),
+        webhookEvent: event || 'unknown',
+        messageId: rawMessageId || null,
+        localMessageId,
+        correlationId,
+        rejectionReason: 'Unsupported or invalid Lead webhook payload',
+      }),
+    );
     await this.audit.log(null, 'whatsapp.webhook_error', 'WhatsAppConnection', '1', {
       ok: false,
       event: event || 'unknown',
+      messageId: rawMessageId || null,
+      localMessageId,
+      correlationId,
       error: 'Unsupported or invalid webhook payload',
     });
     throw appError(400, 'VALIDATION', 'Unsupported or invalid Lead webhook payload');
@@ -211,7 +266,13 @@ export class IntegrationApiController {
     return { ok: true, known: true };
   }
 
-  private async applyMessageStatus(messageId: string, status: 'sent' | 'delivered' | 'read' | 'failed', error?: string, eventName = 'message.status') {
+  private async applyMessageStatus(
+    messageId: string,
+    status: 'sent' | 'delivered' | 'read' | 'failed',
+    error?: string,
+    eventName = 'message.status',
+    meta?: { localMessageId?: string | null; correlationId?: string | null; providerErrorCode?: string | null },
+  ) {
     const r = await this.prisma.campaignRecipient.findUnique({ where: { providerMessageId: messageId } });
     let applied = false;
     if (r) {
@@ -221,11 +282,30 @@ export class IntegrationApiController {
         await this.prisma.campaignRecipient.update({ where: { id: r.id }, data: { status: next, ...(next === 'FAILED' ? { error: error ?? 'Failed' } : {}) } });
       }
     }
+    const logPayload = {
+      event: `whatsapp.webhook.${status}`,
+      timestamp: new Date().toISOString(),
+      webhookEvent: eventName,
+      status: status.toUpperCase(),
+      messageId,
+      localMessageId: meta?.localMessageId ?? null,
+      correlationId: meta?.correlationId ?? null,
+      providerErrorCode: meta?.providerErrorCode ?? null,
+      rejectionReason: error ? error.slice(0, 180) : null,
+      knownCampaignRecipient: Boolean(r),
+      applied,
+    };
+    if (status === 'failed') this.log.error(JSON.stringify(logPayload));
+    else this.log.log(JSON.stringify(logPayload));
+
     await this.audit.log(null, 'whatsapp.webhook', 'WhatsAppConnection', '1', {
       ok: status !== 'failed',
       event: eventName,
       status: status.toUpperCase(),
       messageId,
+      localMessageId: meta?.localMessageId ?? null,
+      correlationId: meta?.correlationId ?? null,
+      providerErrorCode: meta?.providerErrorCode ?? null,
       detail: error ? `Failed: ${error.slice(0, 180)}` : `Status ${status} (known=${Boolean(r)}, applied=${applied})`,
     });
     return { ok: true, known: Boolean(r), applied };
