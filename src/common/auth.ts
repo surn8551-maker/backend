@@ -14,8 +14,10 @@ import { PrismaService } from '../prisma/prisma.service';
 import { appError } from './errors';
 
 export const CUSTOMER_COOKIE = 'lfc_c';
+export const CHECKOUT_OTP_COOKIE = 'lfc_chk';
 export const STAFF_COOKIE = 'lfc_s';
 const CUSTOMER_TTL_S = 60 * 60 * 24 * 30;
+const CHECKOUT_OTP_TTL_S = 60 * 30;
 const STAFF_TTL_S = 60 * 60 * 12;
 
 export interface CustomerPrincipal {
@@ -84,6 +86,22 @@ const baseCookie = (): CookieOptions => ({
 export async function setCustomerSession(jwt: JwtService, res: Response, customerId: string) {
   const token = await jwt.signAsync({ sub: customerId, typ: 'c' }, { secret: config.JWT_CUSTOMER_SECRET, expiresIn: CUSTOMER_TTL_S });
   res.cookie(CUSTOMER_COOKIE, token, { ...baseCookie(), maxAge: CUSTOMER_TTL_S * 1000 });
+}
+
+export async function setCheckoutOtpCookie(jwt: JwtService, res: Response, customerId: string) {
+  const token = await jwt.signAsync({ sub: customerId, typ: 'chk' }, { secret: config.JWT_CUSTOMER_SECRET, expiresIn: CHECKOUT_OTP_TTL_S });
+  res.cookie(CHECKOUT_OTP_COOKIE, token, { ...baseCookie(), maxAge: CHECKOUT_OTP_TTL_S * 1000 });
+}
+
+export async function hasValidCheckoutOtp(jwt: JwtService, req: Request, customerId: string): Promise<boolean> {
+  const token = req.cookies?.[CHECKOUT_OTP_COOKIE] as string | undefined;
+  if (!token) return false;
+  try {
+    const p = await jwt.verifyAsync<{ sub: string; typ: string }>(token, { secret: config.JWT_CUSTOMER_SECRET });
+    return p.typ === 'chk' && p.sub === customerId;
+  } catch {
+    return false;
+  }
 }
 
 export async function setStaffSession(jwt: JwtService, res: Response, staffId: string, sessionVersion: number) {

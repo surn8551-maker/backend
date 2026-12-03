@@ -1,5 +1,7 @@
-import { Body, Controller, Get, Headers, HttpCode, Module, Param, Patch, Post, Query, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, Headers, HttpCode, Module, Param, Patch, Post, Query, Req, Res, UseGuards } from '@nestjs/common';
+import { JwtService } from '@nestjs/jwt';
 import { Throttle } from '@nestjs/throttler';
+import type { Request, Response } from 'express';
 import {
   createOrderSchema,
   markPaidSchema,
@@ -11,7 +13,19 @@ import {
   type QuoteOrderInput,
 } from '../../shared';
 import { z } from 'zod';
-import { branchScopeList, CurrentCustomer, CurrentStaff, CustomerGuard, Perm, StaffGuard, type CustomerPrincipal, type StaffPrincipal } from '../../common/auth';
+import {
+  branchScopeList,
+  CHECKOUT_OTP_COOKIE,
+  clearCookie,
+  CurrentCustomer,
+  CurrentStaff,
+  CustomerGuard,
+  hasValidCheckoutOtp,
+  Perm,
+  StaffGuard,
+  type CustomerPrincipal,
+  type StaffPrincipal,
+} from '../../common/auth';
 import { ZodPipe } from '../../common/zod.pipe';
 import { appError } from '../../common/errors';
 import { config, isAuthorizedDemoKey } from '../../config';
@@ -25,7 +39,7 @@ const demoPaySchema = z.object({
 @Controller('orders')
 @UseGuards(CustomerGuard)
 export class CustomerOrdersController {
-  constructor(private readonly orders: OrdersService) {}
+  constructor(private readonly orders: OrdersService, private readonly jwt: JwtService) {}
 
   @Post('quote')
   @HttpCode(200)
@@ -35,8 +49,18 @@ export class CustomerOrdersController {
 
   @Post()
   @Throttle({ default: { limit: 20, ttl: 60_000 } })
-  create(@Body(new ZodPipe(createOrderSchema)) body: CreateOrderInput, @CurrentCustomer() c: CustomerPrincipal) {
-    return this.orders.create(c.id, body);
+  async create(
+    @Body(new ZodPipe(createOrderSchema)) body: CreateOrderInput,
+    @CurrentCustomer() c: CustomerPrincipal,
+    @Req() req: Request,
+    @Res({ passthrough: true }) res: Response,
+  ) {
+    if (!(await hasValidCheckoutOtp(this.jwt, req, c.id))) {
+      throw appError(401, 'OTP_REQUIRED', 'Please verify your mobile number to continue checkout');
+    }
+    const order = await this.orders.create(c.id, body);
+    clearCookie(res, CHECKOUT_OTP_COOKIE);
+    return order;
   }
 
   /** Customer cancels their own order while it is still unpaid. */

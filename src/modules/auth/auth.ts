@@ -1,8 +1,8 @@
-import { Body, Controller, Get, Headers, HttpCode, Injectable, Ip, Module, Post, Put, Res, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, Headers, HttpCode, Injectable, Ip, Module, Post, Put, Req, Res, UseGuards } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { Throttle } from '@nestjs/throttler';
 import { createHmac, randomInt, timingSafeEqual } from 'node:crypto';
-import type { Response } from 'express';
+import type { Request, Response } from 'express';
 import {
   marketingPreferenceSchema,
   requestEmailOtpSchema,
@@ -18,11 +18,14 @@ import { z } from 'zod';
 import { PrismaService } from '../../prisma/prisma.service';
 import { NotificationsService } from '../notifications/notifications';
 import {
+  CHECKOUT_OTP_COOKIE,
   clearCookie,
   CurrentCustomer,
   CurrentStaff,
   CUSTOMER_COOKIE,
   CustomerGuard,
+  hasValidCheckoutOtp,
+  setCheckoutOtpCookie,
   setCustomerSession,
   setStaffSession,
   STAFF_COOKIE,
@@ -179,13 +182,17 @@ export class CustomerAuthService {
   }
 }
 
-const customerMe = (c: { id: string; phone: string; email?: string | null; name: string | null; gstin: string | null; marketingOptIn: boolean }): CustomerMe => ({
+const customerMe = (
+  c: { id: string; phone: string; email?: string | null; name: string | null; gstin: string | null; marketingOptIn: boolean },
+  checkoutVerified = false,
+): CustomerMe => ({
   id: c.id,
   phone: c.phone,
   email: c.email ?? null,
   name: c.name,
   gstin: c.gstin,
   marketingOptIn: c.marketingOptIn,
+  checkoutVerified,
 });
 
 @Controller('auth/customer')
@@ -217,7 +224,8 @@ export class CustomerAuthController {
   ): Promise<CustomerMe> {
     const c = await this.svc.verifyOtp(body, demoKey);
     await setCustomerSession(this.jwt, res, c.id);
-    return customerMe(c);
+    await setCheckoutOtpCookie(this.jwt, res, c.id);
+    return customerMe(c, true);
   }
 
   @Post('email-otp/request')
@@ -257,10 +265,11 @@ export class CustomerAuthController {
 
   @Get('me')
   @UseGuards(CustomerGuard)
-  async me(@CurrentCustomer() p: CustomerPrincipal): Promise<CustomerMe> {
+  async me(@CurrentCustomer() p: CustomerPrincipal, @Req() req: Request): Promise<CustomerMe> {
     const c = await this.prisma.customer.findUnique({ where: { id: p.id } });
     if (!c) throw appError(401, 'SESSION_EXPIRED', 'Please verify your mobile number');
-    return customerMe(c);
+    const checkoutVerified = await hasValidCheckoutOtp(this.jwt, req, p.id);
+    return customerMe(c, checkoutVerified);
   }
 
   /** Customer turns WhatsApp offers on or off (withdrawing consent is as easy as giving it). */
@@ -284,6 +293,7 @@ export class CustomerAuthController {
   @HttpCode(204)
   logout(@Res({ passthrough: true }) res: Response) {
     clearCookie(res, CUSTOMER_COOKIE);
+    clearCookie(res, CHECKOUT_OTP_COOKIE);
   }
 }
 

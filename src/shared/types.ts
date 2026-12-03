@@ -250,6 +250,7 @@ export interface CustomerMe {
   name: string | null;
   gstin: string | null;
   marketingOptIn: boolean;
+  checkoutVerified?: boolean;
 }
 
 export interface EmployeeDto {
