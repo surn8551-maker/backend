@@ -256,7 +256,8 @@ export class CouponsService {
     const c = await tx.coupon.findUnique({ where: { code } });
     const now = new Date();
     const fail = (m: string) => appError(400, 'COUPON_INVALID', m, { fieldErrors: { couponCode: [m] } });
-    if (!c || !c.active || c.branchId !== at.branchId || (c.startsAt && c.startsAt > now)) throw fail('This coupon is not valid here');
+    if (!c || !c.active || (c.branchId !== null && c.branchId !== at.branchId)) throw fail('This coupon is not valid here');
+    if (c.startsAt && c.startsAt > now) throw fail('This coupon is not active yet');
     if (c.endsAt && c.endsAt < now) throw fail('This coupon has expired');
     if (isItemCoupon(c) && !at.items.some((i) => couponCovers(c, i))) {
       const [items, cats] = await Promise.all([
@@ -276,26 +277,30 @@ export class CouponsService {
 
   async listPublic(branchCode?: string) {
     const branch = await this.branches.byCode(branchCode);
-    const now = new Date();
-    const rows = await this.prisma.coupon.findMany({
-      where: {
-        branchId: branch.id,
-        active: true,
-        OR: [{ startsAt: null }, { startsAt: { lte: now } }],
-        AND: [{ OR: [{ endsAt: null }, { endsAt: { gte: now } }] }],
-      },
-      orderBy: { createdAt: 'desc' },
-      select: {
-        code: true,
-        type: true,
-        value: true,
-        maxDiscountPaise: true,
-        minOrderPaise: true,
-        itemIds: true,
-        categoryIds: true,
-        endsAt: true,
-      },
-    });
+    const [rows, uses] = await Promise.all([
+      this.prisma.coupon.findMany({
+        where: {
+          active: true,
+          OR: [{ branchId: branch.id }, { branchId: null }],
+        },
+        orderBy: { createdAt: 'desc' },
+        select: {
+          id: true,
+          code: true,
+          type: true,
+          value: true,
+          maxDiscountPaise: true,
+          minOrderPaise: true,
+          itemIds: true,
+          categoryIds: true,
+          startsAt: true,
+          endsAt: true,
+          usageLimit: true,
+        },
+      }),
+      this.prisma.order.groupBy({ by: ['couponId'], where: { couponId: { not: null }, ...activeUse() }, _count: { _all: true } }),
+    ]);
+    const used = new Map(uses.map((u) => [u.couponId, u._count._all]));
     return rows.map((c) => ({
       code: c.code,
       type: c.type,
@@ -304,7 +309,9 @@ export class CouponsService {
       minOrderPaise: c.minOrderPaise,
       itemIds: c.itemIds,
       categoryIds: c.categoryIds,
+      startsAt: iso(c.startsAt),
       endsAt: iso(c.endsAt),
+      exhausted: c.usageLimit !== null && (used.get(c.id) ?? 0) >= c.usageLimit,
     }));
   }
 
