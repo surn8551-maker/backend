@@ -274,6 +274,40 @@ export class CouponsService {
     return c;
   }
 
+  async listPublic(branchCode?: string) {
+    const branch = await this.branches.byCode(branchCode);
+    const now = new Date();
+    const rows = await this.prisma.coupon.findMany({
+      where: {
+        branchId: branch.id,
+        active: true,
+        OR: [{ startsAt: null }, { startsAt: { lte: now } }],
+        AND: [{ OR: [{ endsAt: null }, { endsAt: { gte: now } }] }],
+      },
+      orderBy: { createdAt: 'desc' },
+      select: {
+        code: true,
+        type: true,
+        value: true,
+        maxDiscountPaise: true,
+        minOrderPaise: true,
+        itemIds: true,
+        categoryIds: true,
+        endsAt: true,
+      },
+    });
+    return rows.map((c) => ({
+      code: c.code,
+      type: c.type,
+      value: c.value,
+      maxDiscountPaise: c.maxDiscountPaise,
+      minOrderPaise: c.minOrderPaise,
+      itemIds: c.itemIds,
+      categoryIds: c.categoryIds,
+      endsAt: iso(c.endsAt),
+    }));
+  }
+
   async list(branchIds?: string[]): Promise<CouponDto[]> {
     const where: Prisma.CouponWhereInput = branchIds ? { branchId: { in: branchIds } } : {};
     const [rows, uses] = await Promise.all([
@@ -362,11 +396,16 @@ export class CouponsService {
 
 @Controller('branches')
 export class PublicBranchesController {
-  constructor(private readonly svc: BranchesService) {}
+  constructor(private readonly svc: BranchesService, private readonly coupons: CouponsService) {}
 
   @Get('public')
   listPublic() {
     return this.svc.listPublic();
+  }
+
+  @Get('coupons')
+  listPublicCoupons(@Query('branch') branch?: string) {
+    return this.coupons.listPublic(branch);
   }
 }
 
