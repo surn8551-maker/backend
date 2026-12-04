@@ -41,6 +41,17 @@ export class ConnectionService {
     });
   }
 
+  private maskSenderNumber(enc: string | null | undefined): string | null {
+    if (!enc) return null;
+    try {
+      const raw = decryptSecret(enc);
+      if (!raw) return null;
+      return raw.length > 4 ? `${'•'.repeat(Math.max(4, raw.length - 4))}${raw.slice(-4)}` : '••••';
+    } catch {
+      return '••••';
+    }
+  }
+
   toDto(c: WhatsAppConnection, webhookLogs?: WebhookLogEntry[]): ConnectionDto {
     const latest = webhookLogs?.[0];
     return {
@@ -48,6 +59,8 @@ export class ConnectionService {
       baseUrl: c.baseUrl,
       profileId: c.profileId,
       hasApiKey: Boolean(c.apiKeyEnc),
+      hasSenderNumber: Boolean(c.senderNumberEnc),
+      senderNumberMasked: this.maskSenderNumber(c.senderNumberEnc),
       metaPhoneNumberId: c.metaPhoneNumberId,
       metaWabaId: c.metaWabaId,
       metaApiVersion: c.metaApiVersion,
@@ -100,6 +113,7 @@ export class ConnectionService {
         sendWindowEndHour: input.sendWindowEndHour,
         // Secrets: empty input keeps the stored value.
         ...(input.apiKey ? { apiKeyEnc: encryptSecret(input.apiKey) } : {}),
+        ...(input.senderNumber ? { senderNumberEnc: encryptSecret(input.senderNumber) } : {}),
         ...(input.metaAccessToken ? { metaAccessTokenEnc: encryptSecret(input.metaAccessToken) } : {}),
         // Settings changed → previous test result no longer applies.
         lastTestOk: null,
@@ -110,6 +124,7 @@ export class ConnectionService {
     await this.audit.log(actorId, 'whatsapp.connection', 'WhatsAppConnection', '1', {
       provider: [cur.provider, row.provider],
       apiKeyChanged: Boolean(input.apiKey),
+      senderNumberChanged: Boolean(input.senderNumber),
       metaTokenChanged: Boolean(input.metaAccessToken),
     });
     return this.toDto(row);

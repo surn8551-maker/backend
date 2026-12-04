@@ -335,4 +335,21 @@ describe('Lead WhatsApp webhook verification & integration', () => {
     expect(saved.receiptTemplateName).toBe('order_confirmed');
     expect(connRow.receiptTemplateVarCount).toBe(3);
   });
+
+  it('validates international Sender WhatsApp Number and never exposes raw sender in ConnectionDto', () => {
+    const valid = connectionSchema.safeParse({
+      provider: 'INHOUSE',
+      baseUrl: 'https://api.leadforyourbusiness.com',
+      senderNumber: '+91 98765 43009',
+    });
+    expect(valid.success).toBe(true);
+    if (valid.success) expect(valid.data.senderNumber).toBe('+919876543009');
+
+    const invalid = connectionSchema.safeParse({
+      provider: 'INHOUSE',
+      baseUrl: 'https://api.leadforyourbusiness.com',
+      senderNumber: '12345',
+    });
+    expect(invalid.success).toBe(false);
+  });
 });

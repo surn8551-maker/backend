@@ -27,6 +27,15 @@ export const connectionSchema = z
     profileId: z.string().trim().max(120).optional().or(z.literal('')),
     /** Only sent when changing it; empty keeps the stored secret. */
     apiKey: z.string().trim().max(500).optional().or(z.literal('')),
+    /** Optional business sender WhatsApp number (international format); empty keeps stored value. */
+    senderNumber: z
+      .string()
+      .trim()
+      .transform((v) => v.replace(/[\s()-]/g, ''))
+      .refine((v) => v === '' || /^\+?[1-9]\d{7,14}$/.test(v), 'Enter a valid international WhatsApp number (e.g. +919876543210)')
+      .transform((v) => (v && !v.startsWith('+') ? `+${v}` : v))
+      .optional()
+      .or(z.literal('')),
     // Meta Cloud API
     metaPhoneNumberId: z.string().trim().regex(/^\d*$/, 'Digits only').max(40).optional().or(z.literal('')),
     metaWabaId: z.string().trim().regex(/^\d*$/, 'Digits only').max(40).optional().or(z.literal('')),
@@ -69,6 +78,8 @@ export interface ConnectionDto {
   baseUrl: string;
   profileId: string;
   hasApiKey: boolean;
+  hasSenderNumber?: boolean;
+  senderNumberMasked?: string | null;
   metaPhoneNumberId: string;
   metaWabaId: string;
   metaApiVersion: string;

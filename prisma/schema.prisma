@@ -626,6 +626,7 @@ model WhatsAppConnection {
   baseUrl             String            @default("")
   profileId           String            @default("")
   apiKeyEnc           String?
+  senderNumberEnc     String?
   metaPhoneNumberId   String            @default("")
   metaWabaId          String            @default("")
   metaApiVersion      String            @default("v23.0")
