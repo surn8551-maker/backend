@@ -3,6 +3,7 @@ import type { WhatsAppConnection } from '@prisma/client';
 import type { ConnectionDto, ConnectionInput, SelectedTemplatesInput, TemplateInfo, WebhookLogEntry } from '../../shared';
 import { PrismaService } from '../../prisma/prisma.service';
 import { AuditService } from '../../common/audit.service';
+import { getRecentAppLogs, type AppLogEntry } from '../../common/app-log';
 import { appError } from '../../common/errors';
 import { decryptSecret, encryptSecret } from '../../common/crypto';
 import { config } from '../../config';
@@ -21,11 +22,11 @@ export class ConnectionService {
     return `${origin}/api/integrations/v1`;
   }
 
-  private async readWebhookLogs(): Promise<WebhookLogEntry[]> {
+  private async readWebhookLogs(take = 50): Promise<WebhookLogEntry[]> {
     const rows = await this.prisma.auditLog.findMany({
       where: { entity: 'WhatsAppConnection', action: { in: ['whatsapp.webhook', 'whatsapp.webhook_error'] } },
       orderBy: { createdAt: 'desc' },
-      take: 15,
+      take,
     });
     return rows.map((r) => {
       const d = (r.data && typeof r.data === 'object' ? r.data : {}) as Record<string, unknown>;
@@ -41,11 +42,11 @@ export class ConnectionService {
     });
   }
 
-  private async readOutboundLogs(): Promise<WebhookLogEntry[]> {
+  private async readOutboundLogs(take = 50): Promise<WebhookLogEntry[]> {
     const rows = await this.prisma.auditLog.findMany({
       where: { entity: 'WhatsAppConnection', action: 'whatsapp.otp' },
       orderBy: { createdAt: 'desc' },
-      take: 15,
+      take,
     });
     return rows.map((r) => {
       const d = (r.data && typeof r.data === 'object' ? r.data : {}) as Record<string, unknown>;
@@ -112,9 +113,56 @@ export class ConnectionService {
     };
   }
 
-  async getDeveloperLogs(): Promise<{ outboundLogs: WebhookLogEntry[]; webhookLogs: WebhookLogEntry[] }> {
-    const [outboundLogs, webhookLogs] = await Promise.all([this.readOutboundLogs(), this.readWebhookLogs()]);
-    return { outboundLogs, webhookLogs };
+  async getDeveloperLogs(): Promise<{
+    outboundLogs: WebhookLogEntry[];
+    webhookLogs: WebhookLogEntry[];
+    auditLogs: { id: string; at: string; actorId: string | null; action: string; entity: string; entityId: string | null; detail: string; ok: boolean }[];
+    orderEvents: { id: string; at: string; orderId: string; orderNo: number | null; from: string | null; to: string; actorId: string | null; note: string | null }[];
+    appLogs: AppLogEntry[];
+  }> {
+    const [outboundLogs, webhookLogs, rawAudit, rawEvents] = await Promise.all([
+      this.readOutboundLogs(50),
+      this.readWebhookLogs(50),
+      this.prisma.auditLog.findMany({ orderBy: { createdAt: 'desc' }, take: 100 }),
+      this.prisma.orderEvent.findMany({
+        orderBy: { createdAt: 'desc' },
+        take: 100,
+        include: { order: { select: { orderNo: true } } },
+      }),
+    ]);
+    const auditLogs = rawAudit.map((r) => {
+      const d = (r.data && typeof r.data === 'object' ? r.data : null) as Record<string, unknown> | null;
+      const ok = !r.action.includes('error') && d?.ok !== false;
+      const safeData = d
+        ? Object.fromEntries(
+            Object.entries(d).map(([k, v]) => [
+              k,
+              /key|token|secret|password/i.test(k) ? '[REDACTED]' : v,
+            ]),
+          )
+        : null;
+      return {
+        id: r.id,
+        at: r.createdAt.toISOString(),
+        actorId: r.actorId,
+        action: r.action,
+        entity: r.entity,
+        entityId: r.entityId,
+        detail: safeData ? JSON.stringify(safeData) : '',
+        ok,
+      };
+    });
+    const orderEvents = rawEvents.map((e) => ({
+      id: e.id,
+      at: e.createdAt.toISOString(),
+      orderId: e.orderId,
+      orderNo: e.order?.orderNo ?? null,
+      from: e.from,
+      to: e.to,
+      actorId: e.actorId,
+      note: e.note,
+    }));
+    return { outboundLogs, webhookLogs, auditLogs, orderEvents, appLogs: getRecentAppLogs(150) };
   }
 
   async get(): Promise<ConnectionDto> {

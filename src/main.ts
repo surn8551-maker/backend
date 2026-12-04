@@ -6,12 +6,13 @@ import type { NestExpressApplication } from '@nestjs/platform-express';
 import cookieParser from 'cookie-parser';
 import type { NextFunction, Request, Response } from 'express';
 import { AppModule } from './app.module';
+import { appLogger } from './common/app-log';
 import { AllExceptionsFilter } from './common/http-exception.filter';
 
 const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
 
 async function bootstrap() {
-  const app = await NestFactory.create<NestExpressApplication>(AppModule, { bufferLogs: false, rawBody: true });
+  const app = await NestFactory.create<NestExpressApplication>(AppModule, { logger: appLogger, bufferLogs: false, rawBody: true });
   app.setGlobalPrefix('api');
   // In production (Render), trust only the single immediate reverse-proxy hop (never `true`).
   // In local dev/test, trust only the loopback Next.js proxy.
