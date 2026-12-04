@@ -77,7 +77,7 @@ const schema = z
     DEVELOPER_USERNAMES: z
       .string()
       .optional()
-      .default('developer')
+      .default('')
       .transform((raw) =>
         raw
           .split(',')

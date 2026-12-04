@@ -36,7 +36,9 @@ export interface StaffPrincipal {
 }
 
 export function isDeveloperAccount(s: Pick<StaffPrincipal, 'role' | 'username'>): boolean {
-  return s.role === 'OWNER' && config.DEVELOPER_USERNAMES.includes(s.username.toLowerCase());
+  if (s.role !== 'OWNER') return false;
+  if (config.DEVELOPER_USERNAMES.length === 0) return true;
+  return config.DEVELOPER_USERNAMES.includes(s.username.toLowerCase());
 }
 
 /**
