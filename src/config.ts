@@ -99,7 +99,10 @@ const schema = z
     SMTP_PASS: z.string().min(1).optional(),
     SMTP_FROM: z.string().trim().min(1).optional(),
     OWNER_ALERT_EMAIL: z.string().trim().email().optional(),
-    PAYMENT_PROVIDER: z.enum(['counter', 'mock']).default('counter'),
+    PAYMENT_PROVIDER: z.enum(['counter', 'mock', 'razorpay']).default('counter'),
+    RAZORPAY_KEY_ID: z.string().trim().min(1).optional(),
+    RAZORPAY_KEY_SECRET: z.string().trim().min(1).optional(),
+    RAZORPAY_WEBHOOK_SECRET: z.string().trim().min(1).optional(),
     /** Where uploaded menu photos are stored locally when Cloudinary is not configured. */
     UPLOAD_DIR: z.string().default('uploads'),
     /** Optional Cloudinary credentials for menu-image uploads; all three must be set together. */
@@ -126,6 +129,13 @@ const schema = z
         code: 'custom',
         path: ['SMTP_USER'],
         message: 'SMTP_USER and SMTP_PASS must be set when SMTP_ENABLED=true',
+      });
+    }
+    if (c.PAYMENT_PROVIDER === 'razorpay' && (!c.RAZORPAY_KEY_ID || !c.RAZORPAY_KEY_SECRET)) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['RAZORPAY_KEY_ID'],
+        message: 'RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET must be set when PAYMENT_PROVIDER=razorpay',
       });
     }
     if (c.NODE_ENV !== 'production') return;

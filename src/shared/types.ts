@@ -92,7 +92,20 @@ export interface PublicSettings {
   gstEnabled: boolean;
   gstRateBp: number;
   allowNonGstBill: boolean;
-  paymentMode: 'counter' | 'mock';
+  paymentMode: 'counter' | 'mock' | 'razorpay';
+}
+
+export interface RazorpayOrderDto {
+  keyId: string;
+  razorpayOrderId: string;
+  amountPaise: number;
+  currency: 'INR';
+  orderId: string;
+  orderNo: number;
+  customerName: string | null;
+  customerPhone: string;
+  customerEmail: string | null;
+  shopName: string;
 }
 
 export interface Settings extends PublicSettings {

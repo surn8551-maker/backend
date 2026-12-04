@@ -100,6 +100,12 @@ export const refundSchema = z.object({
   reason: z.string().trim().min(3, 'Please give a reason').max(300),
 });
 
+export const razorpayVerifySchema = z.object({
+  razorpayOrderId: z.string().trim().min(1),
+  razorpayPaymentId: z.string().trim().min(1),
+  razorpaySignature: z.string().trim().min(1),
+});
+
 export const orderListQuerySchema = z.object({
   branchId: id.optional(),
   status: z.enum(ORDER_STATUSES).optional(),

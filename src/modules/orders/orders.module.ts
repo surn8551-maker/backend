@@ -1,12 +1,14 @@
 import { Body, Controller, Get, Headers, HttpCode, Module, Param, Patch, Post, Query, Req, Res, UseGuards } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { Throttle } from '@nestjs/throttler';
+import type { RawBodyRequest } from '@nestjs/common';
 import type { Request, Response } from 'express';
 import {
   createOrderSchema,
   markPaidSchema,
   orderListQuerySchema,
   quoteOrderSchema,
+  razorpayVerifySchema,
   refundSchema,
   updateOrderStatusSchema,
   type CreateOrderInput,
@@ -30,6 +32,7 @@ import { ZodPipe } from '../../common/zod.pipe';
 import { appError } from '../../common/errors';
 import { config, isAuthorizedDemoKey } from '../../config';
 import { OrdersService } from './orders.service';
+import { RazorpayService } from './razorpay.service';
 
 const demoPaySchema = z.object({
   amountPaise: z.number().int().positive(),
@@ -89,7 +92,34 @@ export class CustomerOrdersController {
  */
 @Controller('payments')
 export class PaymentsController {
-  constructor(private readonly orders: OrdersService) {}
+  constructor(
+    private readonly orders: OrdersService,
+    private readonly razorpay: RazorpayService,
+  ) {}
+
+  @Post('razorpay/:orderId/order')
+  @HttpCode(200)
+  @UseGuards(CustomerGuard)
+  createRazorpayOrder(@Param('orderId') orderId: string, @CurrentCustomer() c: CustomerPrincipal) {
+    return this.razorpay.createGatewayOrder(orderId, c.id);
+  }
+
+  @Post('razorpay/:orderId/verify')
+  @HttpCode(200)
+  @UseGuards(CustomerGuard)
+  verifyRazorpayPayment(
+    @Param('orderId') orderId: string,
+    @Body(new ZodPipe(razorpayVerifySchema)) body: z.infer<typeof razorpayVerifySchema>,
+    @CurrentCustomer() c: CustomerPrincipal,
+  ) {
+    return this.razorpay.verifyAndConfirm(orderId, c.id, body);
+  }
+
+  @Post('webhook/razorpay')
+  @HttpCode(200)
+  razorpayWebhook(@Req() req: RawBodyRequest<Request>, @Headers('x-razorpay-signature') sig?: string) {
+    return this.razorpay.handleWebhook(req.rawBody, sig);
+  }
 
   @Post('mock/:orderId/complete')
   @HttpCode(200)
@@ -223,7 +253,7 @@ export class BillsController {
 }
 
 @Module({
-  providers: [OrdersService],
+  providers: [OrdersService, RazorpayService],
   controllers: [CustomerOrdersController, PaymentsController, AdminOrdersController, BillsController],
   exports: [OrdersService],
 })
