@@ -104,6 +104,7 @@ export interface ConnectionDto {
   lastWebhookEvent?: string | null;
   lastWebhookMessage?: string | null;
   webhookLogs?: WebhookLogEntry[];
+  outboundLogs?: WebhookLogEntry[];
 }
 
 export interface TemplateInfo {

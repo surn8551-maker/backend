@@ -41,6 +41,28 @@ export class ConnectionService {
     });
   }
 
+  private async readOutboundLogs(): Promise<WebhookLogEntry[]> {
+    const rows = await this.prisma.auditLog.findMany({
+      where: { entity: 'WhatsAppConnection', action: 'whatsapp.otp' },
+      orderBy: { createdAt: 'desc' },
+      take: 15,
+    });
+    return rows.map((r) => {
+      const d = (r.data && typeof r.data === 'object' ? r.data : {}) as Record<string, unknown>;
+      const suffix = typeof d.phoneSuffix === 'string' ? d.phoneSuffix : '******';
+      const httpStr = typeof d.httpStatus === 'number' ? ` · HTTP ${d.httpStatus}` : '';
+      return {
+        id: r.id,
+        at: r.createdAt.toISOString(),
+        ok: d.ok !== false,
+        event: typeof d.provider === 'string' ? `otp (${d.provider})` : 'otp',
+        status: typeof d.status === 'string' ? d.status : null,
+        messageId: typeof d.messageId === 'string' ? d.messageId : typeof d.localMessageId === 'string' ? d.localMessageId : null,
+        detail: typeof d.error === 'string' ? `${suffix}${httpStr} · ${d.error}` : `${suffix}${httpStr}`,
+      };
+    });
+  }
+
   private maskSenderNumber(enc: string | null | undefined): string | null {
     if (!enc) return null;
     try {
@@ -52,7 +74,7 @@ export class ConnectionService {
     }
   }
 
-  toDto(c: WhatsAppConnection, webhookLogs?: WebhookLogEntry[]): ConnectionDto {
+  toDto(c: WhatsAppConnection, webhookLogs?: WebhookLogEntry[], outboundLogs?: WebhookLogEntry[]): ConnectionDto {
     const latest = webhookLogs?.[0];
     return {
       provider: c.provider,
@@ -86,12 +108,13 @@ export class ConnectionService {
             webhookLogs,
           }
         : {}),
+      ...(outboundLogs ? { outboundLogs } : {}),
     };
   }
 
   async get(): Promise<ConnectionDto> {
-    const [row, logs] = await Promise.all([this.getRow(), this.readWebhookLogs()]);
-    return this.toDto(row, logs);
+    const [row, logs, outbound] = await Promise.all([this.getRow(), this.readWebhookLogs(), this.readOutboundLogs()]);
+    return this.toDto(row, logs, outbound);
   }
 
   async save(input: ConnectionInput, actorId: string): Promise<ConnectionDto> {
