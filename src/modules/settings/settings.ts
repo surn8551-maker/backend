@@ -4,6 +4,7 @@ import { gstSwitchSchema, settingsSchema, type PublicSettings, type Settings, ty
 import { PrismaService } from '../../prisma/prisma.service';
 import { AuditService } from '../../common/audit.service';
 import { branchScopeList, CurrentStaff, Perm, StaffGuard, type StaffPrincipal } from '../../common/auth';
+import { appError } from '../../common/errors';
 import { ZodPipe } from '../../common/zod.pipe';
 import { BranchesService } from '../branches/branches';
 import { config } from '../../config';
@@ -49,6 +50,16 @@ export class SettingsService {
     // GST on/off belongs to each branch (setGst).
     const { gstEnabled: _gst, ...rest } = input;
     const data = { ...rest, gstin: input.gstin || null, fssaiNo: input.fssaiNo || null, updatedById: actorId };
+    if (!data.gstin && data.gstRateBp > 0) {
+      const gstBranchesWithoutOwnGstin = await this.prisma.branch.count({
+        where: { gstEnabled: true, OR: [{ gstin: null }, { gstin: '' }] },
+      });
+      if (gstBranchesWithoutOwnGstin > 0) {
+        throw appError(400, 'VALIDATION', 'Shop GSTIN is required while GST billing is enabled', {
+          fieldErrors: { gstin: ['Required while GST billing is enabled'] },
+        });
+      }
+    }
     await this.prisma.$transaction(async (tx) => {
       await tx.settings.update({ where: { id: 1 }, data });
       await this.audit.log(actorId, 'settings.update', 'Settings', '1', {
@@ -62,6 +73,13 @@ export class SettingsService {
   /** One-tap switch from the admin screen: GST invoices on/off for all new orders. */
   async setGst(gstEnabled: boolean, actorId: string, branchId?: string): Promise<{ branchId: string; gstEnabled: boolean }> {
     const before = branchId ? await this.branches.get(branchId) : await this.branches.main();
+    if (gstEnabled) {
+      const s = await this.getRow();
+      const effectiveGstin = before.isMain ? s.gstin : (before.gstin ?? s.gstin);
+      if (s.gstRateBp > 0 && !effectiveGstin) {
+        throw appError(400, 'GSTIN_REQUIRED', 'Enter a valid Shop or Branch GSTIN before enabling GST billing');
+      }
+    }
     if (before.gstEnabled !== gstEnabled) {
       await this.prisma.$transaction(async (tx) => {
         await tx.branch.update({ where: { id: before.id }, data: { gstEnabled } });
