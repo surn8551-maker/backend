@@ -89,7 +89,9 @@ async function callWithMeta(url: string, init: RequestInit & { token: string }):
       ? (body as { error?: { message?: string; code?: string | number } | string; code?: string | number; message?: string | string[] })
       : null;
     const rawCode = (typeof b?.error === 'object' ? b.error?.code : undefined) ?? b?.code;
-    const rawMsg = (typeof b?.error === 'object' ? b.error?.message : b?.error) ?? (Array.isArray(b?.message) ? b.message.join('; ') : b?.message);
+    const rawMsg =
+      (Array.isArray(b?.message) ? b.message.join('; ') : b?.message) ??
+      (typeof b?.error === 'object' ? b.error?.message : b?.error);
     const msg = rawMsg ?? `HTTP ${res.status}${server ? ` (${server}${cfRay ? ` · cf-ray ${cfRay}` : ''})` : ''}`;
     const hint = res.status === 404 ? ` (${method} ${parsedUrl.pathname} — verify API Base URL)` : '';
     throw new ProviderError(
