@@ -137,7 +137,15 @@ export class ConnectionService {
       const key = decryptSecret(c.apiKeyEnc);
       const baseUrl = c.baseUrl?.trim() || 'https://api.leadforyourbusiness.com';
       if (!key) throw appError(400, 'NOT_CONFIGURED', 'Set the Lead API key first');
-      return new InHouseProvider(baseUrl, key);
+      let defaultSenderPhone: string | null = null;
+      if (c.senderNumberEnc) {
+        try {
+          defaultSenderPhone = decryptSecret(c.senderNumberEnc);
+        } catch {
+          defaultSenderPhone = null;
+        }
+      }
+      return new InHouseProvider(baseUrl, key, defaultSenderPhone);
     }
     if (c.provider === 'META_CLOUD') {
       const token = decryptSecret(c.metaAccessTokenEnc);

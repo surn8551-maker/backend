@@ -94,6 +94,7 @@ export class ConnectionWhatsAppProvider implements WhatsAppProvider {
       template: tpl.name,
       language: tpl.language,
       bodyParams: [code],
+      buttonParams: [code],
       clientRef: localMessageId,
     });
     return {

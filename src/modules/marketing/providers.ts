@@ -14,7 +14,11 @@ export interface SendTemplateArgs {
   template: string;
   language: string;
   bodyParams: string[];
+  /** Parameters for template buttons (e.g. Authentication/Copy-Code OTP button at index 0). */
+  buttonParams?: string[];
   headerImageUrl?: string | null;
+  /** Optional business sender phone number (international digits without "+"). */
+  senderPhoneNumber?: string | null;
   /** Stable per recipient; the in-house tool uses it as an idempotency key. */
   clientRef: string;
 }
@@ -29,6 +33,7 @@ export interface MessagingPort {
   test(): Promise<string>;
   listTemplates(): Promise<TemplateInfo[]>;
   sendTemplate(args: SendTemplateArgs): Promise<SendTemplateResult>;
+  getMessageStatus?(id: string): Promise<unknown>;
 }
 
 export class ProviderError extends Error {
@@ -145,7 +150,11 @@ function hasLeadImageHeader(t: RawLeadTemplate): boolean {
 }
 
 export class InHouseProvider implements MessagingPort {
-  constructor(private readonly baseUrl: string, private readonly apiKey: string) {}
+  constructor(
+    private readonly baseUrl: string,
+    private readonly apiKey: string,
+    private readonly defaultSenderPhone?: string | null,
+  ) {}
 
   private url(path: string) {
     const raw = (this.baseUrl || 'https://api.leadforyourbusiness.com').trim().replace(/\/+$/, '').replace(/\/api$/i, '');
@@ -186,6 +195,7 @@ export class InHouseProvider implements MessagingPort {
 
   async sendTemplate(a: SendTemplateArgs): Promise<SendTemplateResult> {
     const phoneSuffix = `******${a.to.slice(-4)}`;
+    const senderDigits = (a.senderPhoneNumber ?? this.defaultSenderPhone)?.replace(/\D/g, '') || undefined;
     let httpStatus: number;
     let raw: unknown;
     try {
@@ -198,6 +208,9 @@ export class InHouseProvider implements MessagingPort {
           templateName: a.template,
           language: a.language,
           variables: a.bodyParams,
+          ...(a.buttonParams?.length ? { buttonParams: a.buttonParams } : {}),
+          ...(a.headerImageUrl ? { headerImageUrl: a.headerImageUrl } : {}),
+          ...(senderDigits ? { senderPhoneNumber: senderDigits } : {}),
           localMessageId: a.clientRef,
         }),
       });
@@ -276,6 +289,10 @@ export class InHouseProvider implements MessagingPort {
     );
     return { messageId: String(messageId), ...(status ? { status: String(status) } : {}), httpStatus };
   }
+
+  async getMessageStatus(id: string): Promise<unknown> {
+    return call(this.url(`/ext/v1/messages/${encodeURIComponent(id)}`), { method: 'GET', token: this.apiKey });
+  }
 }
 
 export class MetaCloudProvider implements MessagingPort {
@@ -322,6 +339,16 @@ export class MetaCloudProvider implements MessagingPort {
     const components: unknown[] = [];
     if (a.headerImageUrl) components.push({ type: 'header', parameters: [{ type: 'image', image: { link: a.headerImageUrl } }] });
     if (a.bodyParams.length) components.push({ type: 'body', parameters: a.bodyParams.map((text) => ({ type: 'text', text })) });
+    if (a.buttonParams?.length) {
+      a.buttonParams.forEach((text, index) => {
+        components.push({
+          type: 'button',
+          sub_type: 'url',
+          index: String(index),
+          parameters: [{ type: 'text', text }],
+        });
+      });
+    }
     const b = (await call(this.url(`${this.phoneNumberId}/messages`), {
       method: 'POST',
       token: this.token,

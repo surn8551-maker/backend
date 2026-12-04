@@ -18,6 +18,7 @@ describe('ConnectionWhatsAppProvider & NotificationsService', () => {
       template: 'lfc_otp_auth',
       language: 'en',
       bodyParams: ['654321'],
+      buttonParams: ['654321'],
       clientRef: 'otp_ch1',
     });
   });
@@ -121,6 +122,7 @@ describe('ConnectionWhatsAppProvider & NotificationsService', () => {
       template: 'password_reset_otp',
       language: 'en',
       bodyParams: ['112233'],
+      buttonParams: ['112233'],
       clientRef: 'otp_db',
     });
 
