@@ -197,8 +197,6 @@ export class InHouseProvider implements MessagingPort {
 
   async sendTemplate(a: SendTemplateArgs): Promise<SendTemplateResult> {
     const phoneSuffix = `******${a.to.slice(-4)}`;
-    const rawSender = (a.senderPhoneNumber ?? this.defaultSenderPhone)?.trim();
-    const senderDigits = rawSender ? rawSender.replace(/[\s()-]/g, '') : undefined;
     let httpStatus: number;
     let raw: unknown;
     try {
@@ -213,7 +211,6 @@ export class InHouseProvider implements MessagingPort {
           variables: a.bodyParams,
           ...(a.buttonParams?.length ? { buttonParams: a.buttonParams } : {}),
           ...(a.headerImageUrl ? { headerImageUrl: a.headerImageUrl } : {}),
-          ...(senderDigits ? { senderPhoneNumber: senderDigits } : {}),
           localMessageId: a.clientRef,
         }),
       });
