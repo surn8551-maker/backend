@@ -15,7 +15,7 @@ import { branchScopeList, branchWhere, CurrentStaff, Perm, StaffGuard, type Staf
 import { appError, notFound } from '../../common/errors';
 import { ZodPipe } from '../../common/zod.pipe';
 import { istRange } from '../../common/util';
-import { orderInclude, toOrderDto } from '../orders/orders.service';
+import { DEMO_PAYMENT_PROVIDERS, orderInclude, paymentChannelForProvider, toOrderDto } from '../orders/orders.service';
 import { AnalyticsController, AnalyticsService } from './analytics';
 
 /** Sales = confirmed (paid) orders that were not cancelled. */
@@ -26,25 +26,62 @@ const SETTLED = { not: 'CANCELLED' as const };
 export class CustomersController {
   constructor(private readonly prisma: PrismaService, private readonly audit: AuditService) {}
 
-  private async withStats(rows: { id: string; phone: string; name: string | null; gstin: string | null; createdAt: Date; lastSeenAt: Date; marketingOptIn: boolean; marketingOptOutAt: Date | null }[], branchIds?: string[]): Promise<CustomerDto[]> {
-    const stats = await this.prisma.order.groupBy({
-      by: ['customerId'],
-      where: { customerId: { in: rows.map((r) => r.id) }, ...branchWhere(branchIds), status: SETTLED, paymentStatus: 'PAID' },
-      _count: { _all: true },
-      _sum: { totalPaise: true },
+  private async withStats(
+    rows: { id: string; phone: string; name: string | null; gstin: string | null; createdAt: Date; lastSeenAt: Date; marketingOptIn: boolean; marketingOptOutAt: Date | null }[],
+    branchIds?: string[],
+  ): Promise<CustomerDto[]> {
+    if (rows.length === 0) return [];
+    const customerIds = rows.map((r) => r.id);
+    const payments = await this.prisma.payment.findMany({
+      where: {
+        provider: { notIn: [...DEMO_PAYMENT_PROVIDERS] },
+        order: {
+          customerId: { in: customerIds },
+          ...branchWhere(branchIds),
+          status: SETTLED,
+          paymentStatus: 'PAID',
+          customer: { phone: { not: { startsWith: 'demo:' } } },
+        },
+      },
+      select: {
+        orderId: true,
+        provider: true,
+        amountPaise: true,
+        order: { select: { customerId: true } },
+      },
     });
-    const m = new Map(stats.map((s) => [s.customerId, s]));
-    return rows.map((r) => ({
-      id: r.id,
-      phone: r.phone,
-      name: r.name,
-      gstin: r.gstin,
-      createdAt: r.createdAt.toISOString(),
-      lastSeenAt: r.lastSeenAt.toISOString(),
-      orderCount: m.get(r.id)?._count._all ?? 0,
-      totalSpentPaise: m.get(r.id)?._sum.totalPaise ?? 0,
-      marketingOptIn: r.marketingOptIn && !r.marketingOptOutAt,
-    }));
+    const stats = new Map<string, { orderIds: Set<string>; onlinePaidPaise: number; counterPaidPaise: number }>();
+    for (const p of payments) {
+      const channel = paymentChannelForProvider(p.provider);
+      if (!channel) continue;
+      const cid = p.order.customerId;
+      let entry = stats.get(cid);
+      if (!entry) {
+        entry = { orderIds: new Set<string>(), onlinePaidPaise: 0, counterPaidPaise: 0 };
+        stats.set(cid, entry);
+      }
+      entry.orderIds.add(p.orderId);
+      if (channel === 'ONLINE') entry.onlinePaidPaise += p.amountPaise;
+      else entry.counterPaidPaise += p.amountPaise;
+    }
+    return rows.map((r) => {
+      const s = stats.get(r.id);
+      const onlinePaidPaise = s?.onlinePaidPaise ?? 0;
+      const counterPaidPaise = s?.counterPaidPaise ?? 0;
+      return {
+        id: r.id,
+        phone: r.phone,
+        name: r.name,
+        gstin: r.gstin,
+        createdAt: r.createdAt.toISOString(),
+        lastSeenAt: r.lastSeenAt.toISOString(),
+        orderCount: s?.orderIds.size ?? 0,
+        totalSpentPaise: onlinePaidPaise + counterPaidPaise,
+        onlinePaidPaise,
+        counterPaidPaise,
+        marketingOptIn: r.marketingOptIn && !r.marketingOptOutAt,
+      };
+    });
   }
 
   @Get('customers')
@@ -69,13 +106,30 @@ export class CustomersController {
   @Header('Content-Disposition', 'attachment; filename="customers.csv"')
   @Header('Cache-Control', 'no-store')
   async exportCsv(@CurrentStaff() s: StaffPrincipal): Promise<string> {
+    const branchIds = branchScopeList(s);
     const rows = await this.withStats(
-      await this.prisma.customer.findMany({ where: { phone: { not: { startsWith: 'demo:' } } }, orderBy: { createdAt: 'asc' }, take: 50_000 }),
+      await this.prisma.customer.findMany({
+        where: { phone: { not: { startsWith: 'demo:' } }, ...(branchIds ? { orders: { some: branchWhere(branchIds) } } : {}) },
+        orderBy: { createdAt: 'asc' },
+        take: 50_000,
+      }),
+      branchIds,
     );
     await this.audit.log(s.id, 'customers.export', 'Customer', null, { count: rows.length });
     return toCsv(
-      ['Phone', 'Name', 'GSTIN', 'Orders', 'Total spent (INR)', 'WhatsApp offers opt-in', 'First seen', 'Last seen'],
-      rows.map((r) => [r.phone, r.name, r.gstin, r.orderCount, ((r.totalSpentPaise ?? 0) / 100).toFixed(2), r.marketingOptIn ? 'yes' : 'no', r.createdAt, r.lastSeenAt]),
+      ['Phone', 'Name', 'GSTIN', 'Orders', 'Online paid (INR)', 'Counter paid (INR)', 'Total spent (INR)', 'WhatsApp offers opt-in', 'First seen', 'Last seen'],
+      rows.map((r) => [
+        r.phone,
+        r.name,
+        r.gstin,
+        r.orderCount,
+        ((r.onlinePaidPaise ?? 0) / 100).toFixed(2),
+        ((r.counterPaidPaise ?? 0) / 100).toFixed(2),
+        ((r.totalSpentPaise ?? 0) / 100).toFixed(2),
+        r.marketingOptIn ? 'yes' : 'no',
+        r.createdAt,
+        r.lastSeenAt,
+      ]),
     );
   }
 

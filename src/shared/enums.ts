@@ -39,6 +39,9 @@ export type PaymentStatus = (typeof PAYMENT_STATUSES)[number];
 export const PAYMENT_METHODS = ['CASH', 'UPI', 'CARD', 'ONLINE'] as const;
 export type PaymentMethod = (typeof PAYMENT_METHODS)[number];
 
+export const PAYMENT_CHANNELS = ['ONLINE', 'COUNTER'] as const;
+export type PaymentChannel = (typeof PAYMENT_CHANNELS)[number];
+
 export const ROLES = ['OWNER', 'MANAGER', 'CASHIER', 'CHEF', 'STAFF'] as const;
 export type Role = (typeof ROLES)[number];
 
@@ -83,6 +86,11 @@ export const LABELS: Record<string, string> = {
   UNPAID: 'Not paid',
   PAID: 'Paid',
   REFUNDED: 'Refunded',
+  ONLINE: 'Online',
+  COUNTER: 'Counter',
+  CASH: 'Cash',
+  UPI: 'UPI',
+  CARD: 'Card',
   PREPARING: 'Preparing',
   READY: 'Ready',
   COMPLETED: 'Completed',

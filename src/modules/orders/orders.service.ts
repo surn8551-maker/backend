@@ -11,6 +11,7 @@ import {
   type OrderDto,
   type OrderStatus,
   type Paged,
+  type PaymentChannel,
   type QuoteDto,
   type QuoteOrderInput,
   type TodayCollectionSummary,
@@ -28,6 +29,15 @@ import { appError, notFound } from '../../common/errors';
 import { branchWhere, type StaffPrincipal } from '../../common/auth';
 import { iso, istRange, randomToken } from '../../common/util';
 import { toShopDate } from '../../shared';
+
+export const DEMO_PAYMENT_PROVIDERS = ['demo', 'demo_counter', 'mock'] as const;
+
+export function paymentChannelForProvider(provider: string | null | undefined): PaymentChannel | null {
+  if (!provider) return null;
+  const p = provider.trim().toLowerCase();
+  if (!p || (DEMO_PAYMENT_PROVIDERS as readonly string[]).includes(p)) return null;
+  return p === 'counter' ? 'COUNTER' : 'ONLINE';
+}
 
 export const orderInclude = {
   items: true,
@@ -63,6 +73,7 @@ export function toOrderDto(o: OrderRow): OrderDto {
     totalPaise: o.totalPaise,
     paymentStatus: o.paymentStatus,
     paymentMethod: o.payments[0]?.method ?? null,
+    paymentChannel: paymentChannelForProvider(o.payments[0]?.provider),
     printedAt: iso(o.printedAt),
     invoiceNumber: o.invoice?.number ?? null,
     billToken: o.invoice ? o.billToken : null,

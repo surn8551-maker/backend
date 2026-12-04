@@ -6,6 +6,7 @@ import type {
   OfferType,
   OrderStatus,
   OrderType,
+  PaymentChannel,
   PaymentMethod,
   PaymentStatus,
   PayrollRunStatus,
@@ -161,6 +162,8 @@ export interface CustomerDto {
   lastSeenAt: string;
   orderCount?: number;
   totalSpentPaise?: number;
+  onlinePaidPaise?: number;
+  counterPaidPaise?: number;
   marketingOptIn?: boolean;
 }
 
@@ -200,6 +203,7 @@ export interface OrderDto {
   totalPaise: number;
   paymentStatus: PaymentStatus;
   paymentMethod: PaymentMethod | null;
+  paymentChannel?: PaymentChannel | null;
   /** When a printer device claimed this order for auto-printing. */
   printedAt: string | null;
   invoiceNumber: string | null;
