@@ -54,6 +54,12 @@ export class MarketingController {
     return this.connection.get();
   }
 
+  @Get('developer/logs')
+  @Perm('integrations.manage')
+  getDeveloperLogs() {
+    return this.connection.getDeveloperLogs();
+  }
+
   @Put('connection')
   saveConnection(@Body(new ZodPipe(connectionSchema)) b: ConnectionInput, @CurrentStaff() s: StaffPrincipal) {
     return this.connection.save(b, s.id);

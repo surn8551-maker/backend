@@ -112,9 +112,14 @@ export class ConnectionService {
     };
   }
 
+  async getDeveloperLogs(): Promise<{ outboundLogs: WebhookLogEntry[]; webhookLogs: WebhookLogEntry[] }> {
+    const [outboundLogs, webhookLogs] = await Promise.all([this.readOutboundLogs(), this.readWebhookLogs()]);
+    return { outboundLogs, webhookLogs };
+  }
+
   async get(): Promise<ConnectionDto> {
-    const [row, logs, outbound] = await Promise.all([this.getRow(), this.readWebhookLogs(), this.readOutboundLogs()]);
-    return this.toDto(row, logs, outbound);
+    const [row, logs] = await Promise.all([this.getRow(), this.readWebhookLogs()]);
+    return this.toDto(row, logs);
   }
 
   async save(input: ConnectionInput, actorId: string): Promise<ConnectionDto> {
