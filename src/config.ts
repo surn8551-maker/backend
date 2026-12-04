@@ -73,6 +73,7 @@ const schema = z
     WHATSAPP_PROVIDER: z.enum(['console', 'connection', 'disabled']).default('console'),
     WHATSAPP_OTP_TEMPLATE: z.string().trim().min(1).optional(),
     WHATSAPP_OTP_LANGUAGE: z.string().trim().min(1).default('en'),
+    WHATSAPP_RECEIPT_HEADER_IMAGE_URL: originUrl.optional(),
     OTP_DEV_ECHO: bool,
     DEMO_OTP_ENABLED: bool,
     DEMO_OTP_KEY: z.string().trim().min(16).optional(),

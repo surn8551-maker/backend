@@ -109,7 +109,12 @@ describe('ConnectionWhatsAppProvider & NotificationsService', () => {
       {
         port: async () => ({ test: async () => 'ok', listTemplates: async () => [], sendTemplate }),
         getOtpTemplate: async () => ({ name: 'password_reset_otp', language: 'en' }),
-        getReceiptTemplate: async () => ({ name: 'order_confirmed', language: 'en', variableCount: 3 }),
+        getReceiptTemplate: async () => ({
+          name: 'order_confirmed',
+          language: 'en',
+          variableCount: 3,
+          headerImageUrl: 'https://qr-orders-one.vercel.app/receipt-header.png',
+        }),
       },
       undefined,
       'en',
@@ -140,6 +145,7 @@ describe('ConnectionWhatsAppProvider & NotificationsService', () => {
       template: 'order_confirmed',
       language: 'en',
       bodyParams: ['Priya', '#42', '₹252.00'],
+      headerImageUrl: 'https://qr-orders-one.vercel.app/receipt-header.png',
       clientRef: 'receipt_ord_99',
     });
 

@@ -213,13 +213,19 @@ export class ConnectionService {
     return null;
   }
 
-  async getReceiptTemplate(): Promise<{ name: string; language: string; variableCount: number } | null> {
+  async getReceiptTemplate(): Promise<{ name: string; language: string; variableCount: number; headerImageUrl?: string | null } | null> {
     const c = await this.getRow();
     if (!c.receiptTemplateName) return null;
+    const defaultHeader =
+      config.WHATSAPP_RECEIPT_HEADER_IMAGE_URL ??
+      (c.receiptTemplateName === 'order_confirmed' && config.CUSTOMER_ORIGIN.startsWith('https://')
+        ? `${config.CUSTOMER_ORIGIN.replace(/\/+$/, '')}/receipt-header.png`
+        : null);
     return {
       name: c.receiptTemplateName,
       language: c.receiptTemplateLanguage || 'en',
       variableCount: c.receiptTemplateVarCount ?? 3,
+      ...(defaultHeader ? { headerImageUrl: defaultHeader } : {}),
     };
   }
 

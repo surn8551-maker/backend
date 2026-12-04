@@ -130,6 +130,7 @@ export class ConnectionWhatsAppProvider implements WhatsAppProvider {
       template: tpl.name,
       language: tpl.language,
       bodyParams,
+      ...(tpl.headerImageUrl ? { headerImageUrl: tpl.headerImageUrl } : {}),
       clientRef: `receipt_${args.orderId}`,
     });
     return true;
