@@ -245,6 +245,7 @@ export interface StaffMe {
   branch: BranchRef | null;
   /** Authorised active branches for non-owner staff; empty for owner (who accesses all branches). */
   branches: BranchRef[];
+  isDeveloper?: boolean;
 }
 
 export interface CustomerMe {

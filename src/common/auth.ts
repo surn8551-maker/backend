@@ -32,6 +32,11 @@ export interface StaffPrincipal {
   branch: BranchRef | null;
   /** Authorised active branches for non-owner staff (empty for owner). */
   branches: BranchRef[];
+  isDeveloper?: boolean;
+}
+
+export function isDeveloperAccount(s: Pick<StaffPrincipal, 'role' | 'username'>): boolean {
+  return s.role === 'OWNER' && config.DEVELOPER_USERNAMES.includes(s.username.toLowerCase());
 }
 
 /**
@@ -175,7 +180,15 @@ export function canSignIn(e: LoginEmployee): boolean {
 
 export function toPrincipal(e: LoginEmployee & { username: string }): StaffPrincipal {
   if (e.role === 'OWNER') {
-    return { id: e.id, name: e.name, role: e.role, username: e.username, branch: null, branches: [] };
+    return {
+      id: e.id,
+      name: e.name,
+      role: e.role,
+      username: e.username,
+      branch: null,
+      branches: [],
+      isDeveloper: isDeveloperAccount({ role: e.role, username: e.username }),
+    };
   }
   const active = assignedActiveBranches(e).map((b) => ({ id: b.id, code: b.code, name: b.name }));
   return {

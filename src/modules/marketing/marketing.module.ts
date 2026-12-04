@@ -14,7 +14,8 @@ import {
 } from '../../shared';
 import { z } from 'zod';
 import { PrismaService } from '../../prisma/prisma.service';
-import { CurrentStaff, Perm, StaffGuard, type StaffPrincipal } from '../../common/auth';
+import { CurrentStaff, isDeveloperAccount, Perm, StaffGuard, type StaffPrincipal } from '../../common/auth';
+import { appError } from '../../common/errors';
 import { ZodPipe } from '../../common/zod.pipe';
 import { AudienceService } from './audience.service';
 import { CampaignsService } from './campaigns.service';
@@ -56,7 +57,8 @@ export class MarketingController {
 
   @Get('developer/logs')
   @Perm('integrations.manage')
-  getDeveloperLogs() {
+  getDeveloperLogs(@CurrentStaff() s: StaffPrincipal) {
+    if (!isDeveloperAccount(s)) throw appError(403, 'FORBIDDEN', 'Developer account required');
     return this.connection.getDeveloperLogs();
   }
 
