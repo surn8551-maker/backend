@@ -242,6 +242,14 @@ export class AdminOrdersController {
     return this.orders.claimPrint(id, branchScopeList(s));
   }
 
+  /** Safe idempotent retry for WhatsApp receipt delivery on a paid order. */
+  @Post(':id/retry-receipt')
+  @HttpCode(200)
+  @Perm('orders.payment', 'orders.view')
+  retryReceipt(@Param('id') id: string, @CurrentStaff() s: StaffPrincipal) {
+    return this.orders.retryWhatsAppReceipt(id, branchScopeList(s));
+  }
+
   /** Permission depends on the target status; checked in OrdersService.updateStatus. */
   @Patch(':id/status')
   @Perm('orders.kitchen', 'orders.cancel')

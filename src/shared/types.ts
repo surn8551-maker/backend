@@ -219,6 +219,7 @@ export interface OrderDto {
   paymentChannel?: PaymentChannel | null;
   /** When a printer device claimed this order for auto-printing. */
   printedAt: string | null;
+  receiptSentAt?: string | null;
   invoiceNumber: string | null;
   billToken: string | null;
   cancelReason: string | null;

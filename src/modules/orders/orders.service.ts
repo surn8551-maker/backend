@@ -75,6 +75,7 @@ export function toOrderDto(o: OrderRow): OrderDto {
     paymentMethod: o.payments[0]?.method ?? null,
     paymentChannel: paymentChannelForProvider(o.payments[0]?.provider),
     printedAt: iso(o.printedAt),
+    receiptSentAt: iso(o.receiptSentAt),
     invoiceNumber: o.invoice?.number ?? null,
     billToken: o.invoice ? o.billToken : null,
     cancelReason: o.cancelReason,
@@ -378,6 +379,22 @@ export class OrdersService {
       this.log.error(`Receipt dispatch failed for order #${order.orderNo}: ${(e as Error).message}`);
       await this.prisma.order.updateMany({ where: { id: order.id }, data: { receiptSentAt: null } }).catch(() => {});
     }
+  }
+
+  /** Safe idempotent retry for WhatsApp receipt on a confirmed PAID real order. */
+  async retryWhatsAppReceipt(orderId: string, branchIds?: string[]): Promise<OrderDto> {
+    const o = await this.prisma.order.findFirst({ where: { id: orderId, ...branchWhere(branchIds) }, include: orderInclude });
+    if (!o) throw notFound('Order');
+    if (o.customer.phone.startsWith('demo:')) {
+      throw appError(403, 'DEMO_ORDER', 'Demo orders do not send WhatsApp receipts');
+    }
+    if (o.paymentStatus !== 'PAID' || !o.invoice) {
+      throw appError(409, 'NOT_PAID', 'Only paid orders with an invoice can send a WhatsApp receipt');
+    }
+    if (!o.receiptSentAt) {
+      await this.dispatchWhatsAppReceipt(o);
+    }
+    return this.getById(orderId, branchIds);
   }
 
   /**
