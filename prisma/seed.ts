@@ -27,6 +27,20 @@ async function main() {
     });
     console.log(`Created owner login "${username}" (password from SEED_OWNER_PASSWORD). Change it after first login.`);
   }
+
+  const adminUsername = process.env.SEED_ADMIN_USERNAME?.trim().toLowerCase();
+  const adminPassword = process.env.SEED_ADMIN_PASSWORD;
+  if (adminUsername && adminPassword) {
+    if (adminPassword.length < 8) throw new Error('SEED_ADMIN_PASSWORD must be at least 8 characters');
+    const existingAdmin = await prisma.employee.findUnique({ where: { username: adminUsername } });
+    if (!existingAdmin) {
+      const adminName = process.env.SEED_ADMIN_NAME?.trim() || 'Admin';
+      await prisma.employee.create({
+        data: { name: adminName, role: 'OWNER', username: adminUsername, passwordHash: await hashPassword(adminPassword), joinDate: new Date().toISOString().slice(0, 10) },
+      });
+      console.log(`Created additional owner login "${adminUsername}" (password from SEED_ADMIN_PASSWORD).`);
+    }
+  }
 }
 
 main()
