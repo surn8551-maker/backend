@@ -1,11 +1,19 @@
 import { Controller, Get, Header, Module, Param, Query, UseGuards } from '@nestjs/common';
 import type { Prisma } from '@prisma/client';
 import {
+  dateRange,
   paginationSchema,
+  reportDashboardQuerySchema,
   reportQuerySchema,
   toCsv,
+  toShopDate,
+  type BranchSalesRow,
   type CustomerDto,
+  type EodSalesRow,
+  type HourlySalesRow,
   type Paged,
+  type SalesDashboardDto,
+  type SalesDashboardMetrics,
   type SalesReportDto,
 } from '../../shared';
 import { z } from 'zod';
@@ -20,6 +28,34 @@ import { AnalyticsController, AnalyticsService } from './analytics';
 
 /** Sales = confirmed (paid) orders that were not cancelled. */
 const SETTLED = { not: 'CANCELLED' as const };
+
+function emptyMetrics(): SalesDashboardMetrics {
+  return {
+    orders: 0,
+    grossPaise: 0,
+    discountPaise: 0,
+    netPaise: 0,
+    gstPaise: 0,
+    totalPaise: 0,
+    refundedOrders: 0,
+    refundedPaise: 0,
+    unpaidOrders: 0,
+    unpaidPaise: 0,
+    counterCashOrders: 0,
+    counterCashPaise: 0,
+    counterUpiOrders: 0,
+    counterUpiPaise: 0,
+    counterCardOrders: 0,
+    counterCardPaise: 0,
+    onlineOrders: 0,
+    onlinePaise: 0,
+  };
+}
+
+function istHour(d: Date): number {
+  const h = Number(new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Kolkata', hour: '2-digit', hour12: false }).format(d));
+  return Number.isFinite(h) ? h % 24 : 0;
+}
 
 @Controller('admin')
 @UseGuards(StaffGuard)
@@ -191,6 +227,128 @@ export class CustomersController {
       refundedOrders: refunded._count._all,
       refundedPaise: refunded._sum.totalPaise ?? 0,
       topItems: top.map((t) => ({ name: t.name, qty: t._sum.qty ?? 0, totalPaise: t._sum.lineTotalPaise ?? 0 })),
+    };
+  }
+
+  @Get('reports/dashboard')
+  @Perm('reports.view')
+  async dashboard(
+    @Query(new ZodPipe(reportDashboardQuerySchema)) q: z.infer<typeof reportDashboardQuerySchema>,
+    @CurrentStaff() s: StaffPrincipal,
+  ): Promise<SalesDashboardDto> {
+    const branchIds = branchScopeList(s, q.branchId);
+    const range = istRange(q.from, q.to);
+    const [branches, orders] = await Promise.all([
+      this.prisma.branch.findMany({
+        where: branchIds ? { id: { in: branchIds } } : undefined,
+        orderBy: [{ isMain: 'desc' }, { createdAt: 'asc' }],
+        select: { id: true, code: true, name: true, isMain: true, active: true },
+      }),
+      this.prisma.order.findMany({
+        where: {
+          ...branchWhere(branchIds),
+          customer: { phone: { not: { startsWith: 'demo:' } } },
+          OR: [
+            { paymentStatus: 'PAID', status: SETTLED, paidAt: range },
+            { paymentStatus: 'REFUNDED', refundedAt: range },
+            { paymentStatus: 'UNPAID', status: SETTLED, createdAt: range },
+          ],
+        },
+        select: {
+          id: true,
+          branchId: true,
+          status: true,
+          paymentStatus: true,
+          subtotalPaise: true,
+          discountPaise: true,
+          taxablePaise: true,
+          cgstPaise: true,
+          sgstPaise: true,
+          totalPaise: true,
+          createdAt: true,
+          paidAt: true,
+          refundedAt: true,
+          payments: {
+            where: { provider: { notIn: [...DEMO_PAYMENT_PROVIDERS] } },
+            select: { provider: true, method: true, amountPaise: true },
+            orderBy: { createdAt: 'desc' },
+            take: 1,
+          },
+        },
+      }),
+    ]);
+
+    const addOrder = (m: SalesDashboardMetrics, o: (typeof orders)[number]) => {
+      if (o.paymentStatus === 'PAID' && o.status !== 'CANCELLED') {
+        m.orders += 1;
+        m.grossPaise += o.subtotalPaise;
+        m.discountPaise += o.discountPaise;
+        m.netPaise += o.taxablePaise;
+        m.gstPaise += o.cgstPaise + o.sgstPaise;
+        m.totalPaise += o.totalPaise;
+        const p = o.payments[0];
+        const channel = paymentChannelForProvider(p?.provider);
+        if (channel === 'ONLINE' && p) {
+          m.onlineOrders += 1;
+          m.onlinePaise += p.amountPaise;
+        } else if (channel === 'COUNTER' && p) {
+          if (p.method === 'CASH') {
+            m.counterCashOrders += 1;
+            m.counterCashPaise += p.amountPaise;
+          } else if (p.method === 'UPI') {
+            m.counterUpiOrders += 1;
+            m.counterUpiPaise += p.amountPaise;
+          } else if (p.method === 'CARD') {
+            m.counterCardOrders += 1;
+            m.counterCardPaise += p.amountPaise;
+          }
+        }
+      } else if (o.paymentStatus === 'REFUNDED') {
+        m.refundedOrders += 1;
+        m.refundedPaise += o.totalPaise;
+      } else if (o.paymentStatus === 'UNPAID' && o.status !== 'CANCELLED') {
+        m.unpaidOrders += 1;
+        m.unpaidPaise += o.totalPaise;
+      }
+    };
+
+    const summary = emptyMetrics();
+    const branchMap = new Map<string, BranchSalesRow>(
+      branches.map((b) => [
+        b.id,
+        { branchId: b.id, branchCode: b.code, branchName: b.name, isMain: b.isMain, active: b.active, ...emptyMetrics() },
+      ]),
+    );
+    const hourly: HourlySalesRow[] = Array.from({ length: 24 }, (_, hour) => ({ hour, ...emptyMetrics() }));
+    const eodMap = new Map<string, EodSalesRow>(
+      dateRange(q.from, q.to)
+        .reverse()
+        .map((date) => [date, { date, ...emptyMetrics() }]),
+    );
+
+    for (const o of orders) {
+      const ts = o.paymentStatus === 'PAID' ? (o.paidAt ?? o.createdAt) : o.paymentStatus === 'REFUNDED' ? (o.refundedAt ?? o.paidAt ?? o.createdAt) : o.createdAt;
+      const h = istHour(ts);
+      const day = toShopDate(ts);
+      addOrder(hourly[h]!, o);
+
+      if (q.hour !== undefined && h !== q.hour) continue;
+      addOrder(summary, o);
+      const bRow = branchMap.get(o.branchId);
+      if (bRow) addOrder(bRow, o);
+      const eodRow = eodMap.get(day);
+      if (eodRow) addOrder(eodRow, o);
+    }
+
+    return {
+      from: q.from,
+      to: q.to,
+      hour: q.hour ?? null,
+      generatedAt: new Date().toISOString(),
+      summary,
+      branches: [...branchMap.values()],
+      hourly,
+      eod: [...eodMap.values()],
     };
   }
 }

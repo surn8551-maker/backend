@@ -381,6 +381,54 @@ export interface SalesReportDto {
   topItems: { name: string; qty: number; totalPaise: number }[];
 }
 
+export interface SalesDashboardMetrics {
+  orders: number;
+  grossPaise: number;
+  discountPaise: number;
+  netPaise: number;
+  gstPaise: number;
+  totalPaise: number;
+  refundedOrders: number;
+  refundedPaise: number;
+  unpaidOrders: number;
+  unpaidPaise: number;
+  counterCashOrders: number;
+  counterCashPaise: number;
+  counterUpiOrders: number;
+  counterUpiPaise: number;
+  counterCardOrders: number;
+  counterCardPaise: number;
+  onlineOrders: number;
+  onlinePaise: number;
+}
+
+export interface BranchSalesRow extends SalesDashboardMetrics {
+  branchId: string;
+  branchCode: string;
+  branchName: string;
+  isMain: boolean;
+  active: boolean;
+}
+
+export interface HourlySalesRow extends SalesDashboardMetrics {
+  hour: number;
+}
+
+export interface EodSalesRow extends SalesDashboardMetrics {
+  date: string;
+}
+
+export interface SalesDashboardDto {
+  from: string;
+  to: string;
+  hour: number | null;
+  generatedAt: string;
+  summary: SalesDashboardMetrics;
+  branches: BranchSalesRow[];
+  hourly: HourlySalesRow[];
+  eod: EodSalesRow[];
+}
+
 /** Sales analytics for a date range (paid orders only; refunded/cancelled excluded). Money in paise, incl. GST. */
 export interface AnalyticsTotals {
   orders: number;

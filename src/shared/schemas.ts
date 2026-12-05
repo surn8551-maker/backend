@@ -358,6 +358,16 @@ export const paginationSchema = z.object({
 
 export const reportQuerySchema = z.object({ from: dateStr, to: dateStr, branchId: id.optional() });
 
+export const reportDashboardQuerySchema = z
+  .object({
+    from: dateStr,
+    to: dateStr,
+    branchId: id.optional(),
+    hour: z.coerce.number().int().min(0).max(23).optional(),
+  })
+  .refine((q) => q.from <= q.to, { path: ['to'], message: 'End date is before start date' })
+  .refine((q) => (Date.parse(q.to) - Date.parse(q.from)) / 86_400_000 <= 92, { path: ['from'], message: 'Choose up to 92 days' });
+
 export const analyticsQuerySchema = z
   .object({ from: dateStr, to: dateStr, branchId: id.optional() })
   .refine((q) => q.from <= q.to, { path: ['to'], message: 'End date is before start date' })
