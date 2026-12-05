@@ -199,11 +199,14 @@ export class AdminOrdersController {
     return this.orders.getById(id, branchScopeList(s));
   }
 
-  /** Cashier records payment received at the counter. One counter payment per order. */
+  /** Cashier records cash payment received at the counter. One counter payment per order. */
   @Post(':id/mark-paid')
   @HttpCode(200)
   @Perm('orders.payment')
   async markPaid(@Param('id') id: string, @Body(new ZodPipe(markPaidSchema)) b: z.infer<typeof markPaidSchema>, @CurrentStaff() s: StaffPrincipal) {
+    if (b.method !== 'CASH') {
+      throw appError(400, 'VALIDATION', 'Pay at counter accepts Cash only', { fieldErrors: { method: ['Cash only'] } });
+    }
     const o = await this.orders.getById(id, branchScopeList(s));
     if (o.customerPhone.startsWith('demo:')) {
       return this.orders.confirmDemoPayment(id, {
