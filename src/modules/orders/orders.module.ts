@@ -99,6 +99,7 @@ export class PaymentsController {
 
   @Post('razorpay/:orderId/order')
   @HttpCode(200)
+  @Throttle({ default: { limit: 15, ttl: 60_000 } })
   @UseGuards(CustomerGuard)
   createRazorpayOrder(@Param('orderId') orderId: string, @CurrentCustomer() c: CustomerPrincipal) {
     return this.razorpay.createGatewayOrder(orderId, c.id);
@@ -106,6 +107,7 @@ export class PaymentsController {
 
   @Post('razorpay/:orderId/verify')
   @HttpCode(200)
+  @Throttle({ default: { limit: 15, ttl: 60_000 } })
   @UseGuards(CustomerGuard)
   verifyRazorpayPayment(
     @Param('orderId') orderId: string,
@@ -162,7 +164,10 @@ export class PaymentsController {
 @Controller('admin/orders')
 @UseGuards(StaffGuard)
 export class AdminOrdersController {
-  constructor(private readonly orders: OrdersService) {}
+  constructor(
+    private readonly orders: OrdersService,
+    private readonly razorpay: RazorpayService,
+  ) {}
 
   @Get()
   @Perm('orders.view')
@@ -222,6 +227,7 @@ export class AdminOrdersController {
   @Perm('orders.refund')
   async refund(@Param('id') id: string, @Body(new ZodPipe(refundSchema)) b: { reason: string }, @CurrentStaff() s: StaffPrincipal) {
     await this.orders.getById(id, branchScopeList(s));
+    await this.razorpay.refundGatewayPayment(id, b.reason, s.id);
     return this.orders.refund(id, b.reason, s);
   }
 
@@ -244,7 +250,10 @@ export class AdminOrdersController {
 
 @Controller('bills')
 export class BillsController {
-  constructor(private readonly orders: OrdersService) {}
+  constructor(
+    private readonly orders: OrdersService,
+    private readonly razorpay: RazorpayService,
+  ) {}
 
   @Get(':token')
   bill(@Param('token') token: string) {
