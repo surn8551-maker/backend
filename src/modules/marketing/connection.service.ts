@@ -1,6 +1,14 @@
 import { Injectable } from '@nestjs/common';
-import type { WhatsAppConnection } from '@prisma/client';
-import type { ConnectionDto, ConnectionInput, SelectedTemplatesInput, TemplateInfo, WebhookLogEntry } from '../../shared';
+import type { Prisma, WhatsAppConnection } from '@prisma/client';
+import type {
+  ConnectionDto,
+  ConnectionInput,
+  SelectedTemplatesInput,
+  TemplateInfo,
+  TemplateMappingConfig,
+  TemplateMappingsState,
+  WebhookLogEntry,
+} from '../../shared';
 import { PrismaService } from '../../prisma/prisma.service';
 import { AuditService } from '../../common/audit.service';
 import { getRecentAppLogs, type AppLogEntry } from '../../common/app-log';
@@ -8,6 +16,7 @@ import { appError } from '../../common/errors';
 import { decryptSecret, encryptSecret } from '../../common/crypto';
 import { config } from '../../config';
 import { InHouseProvider, MetaCloudProvider, ProviderError, type MessagingPort } from './providers';
+import { validateTemplateMappingAgainstLead, type TemplateVariableContext } from './template-variables';
 
 @Injectable()
 export class ConnectionService {
@@ -75,8 +84,15 @@ export class ConnectionService {
     }
   }
 
+  private readMappings(c: WhatsAppConnection): TemplateMappingsState {
+    const raw = (c as WhatsAppConnection & { templateMappings?: unknown }).templateMappings;
+    if (!raw || typeof raw !== 'object') return {};
+    return raw as TemplateMappingsState;
+  }
+
   toDto(c: WhatsAppConnection, webhookLogs?: WebhookLogEntry[], outboundLogs?: WebhookLogEntry[]): ConnectionDto {
     const latest = webhookLogs?.[0];
+    const mappings = this.readMappings(c);
     return {
       provider: c.provider,
       baseUrl: c.baseUrl,
@@ -98,8 +114,10 @@ export class ConnectionService {
       activeOtpTemplate: c.otpTemplateName ?? config.WHATSAPP_OTP_TEMPLATE ?? null,
       otpTemplateName: c.otpTemplateName ?? null,
       otpTemplateLanguage: c.otpTemplateLanguage ?? null,
+      otpMapping: mappings.otp ?? null,
       receiptTemplateName: c.receiptTemplateName ?? null,
       receiptTemplateLanguage: c.receiptTemplateLanguage ?? null,
+      receiptMapping: mappings.receipt ?? null,
       ...(webhookLogs
         ? {
             lastWebhookAt: latest?.at ?? null,
@@ -254,26 +272,121 @@ export class ConnectionService {
     }
   }
 
-  async getOtpTemplate(): Promise<{ name: string; language: string } | null> {
+  private defaultReceiptHeaderImageUrl(templateName: string | null | undefined): string | null {
+    return (
+      config.WHATSAPP_RECEIPT_HEADER_IMAGE_URL ??
+      (templateName === 'order_confirmed' && config.CUSTOMER_ORIGIN.startsWith('https://')
+        ? `${config.CUSTOMER_ORIGIN.replace(/\/+$/, '')}/receipt-header.png`
+        : null)
+    );
+  }
+
+  async getOtpTemplate(): Promise<{ name: string; language: string; mapping?: TemplateMappingConfig | null } | null> {
     const c = await this.getRow();
-    if (c.otpTemplateName) return { name: c.otpTemplateName, language: c.otpTemplateLanguage || 'en' };
-    if (config.WHATSAPP_OTP_TEMPLATE) return { name: config.WHATSAPP_OTP_TEMPLATE, language: config.WHATSAPP_OTP_LANGUAGE };
+    const mappings = this.readMappings(c);
+    if (c.otpTemplateName) return { name: c.otpTemplateName, language: c.otpTemplateLanguage || 'en', mapping: mappings.otp ?? null };
+    if (config.WHATSAPP_OTP_TEMPLATE) return { name: config.WHATSAPP_OTP_TEMPLATE, language: config.WHATSAPP_OTP_LANGUAGE, mapping: null };
     return null;
   }
 
-  async getReceiptTemplate(): Promise<{ name: string; language: string; variableCount: number; headerImageUrl?: string | null } | null> {
+  async getReceiptTemplate(): Promise<{
+    name: string;
+    language: string;
+    variableCount: number;
+    headerImageUrl?: string | null;
+    mapping?: TemplateMappingConfig | null;
+  } | null> {
     const c = await this.getRow();
     if (!c.receiptTemplateName) return null;
-    const defaultHeader =
-      config.WHATSAPP_RECEIPT_HEADER_IMAGE_URL ??
-      (c.receiptTemplateName === 'order_confirmed' && config.CUSTOMER_ORIGIN.startsWith('https://')
-        ? `${config.CUSTOMER_ORIGIN.replace(/\/+$/, '')}/receipt-header.png`
-        : null);
+    const mappings = this.readMappings(c);
+    const defaultHeader = mappings.receipt?.headerImageUrl?.trim() || this.defaultReceiptHeaderImageUrl(c.receiptTemplateName);
     return {
       name: c.receiptTemplateName,
       language: c.receiptTemplateLanguage || 'en',
       variableCount: c.receiptTemplateVarCount ?? 3,
       ...(defaultHeader ? { headerImageUrl: defaultHeader } : {}),
+      mapping: mappings.receipt ?? null,
+    };
+  }
+
+  /** Loads full order, customer, items, branch, payment, GST, and shop context for receipt template resolution. */
+  async getReceiptContext(orderId: string): Promise<TemplateVariableContext | null> {
+    const [order, shop] = await Promise.all([
+      this.prisma.order.findUnique({
+        where: { id: orderId },
+        include: {
+          items: true,
+          branch: true,
+          table: true,
+          customer: true,
+          invoice: true,
+          payments: { orderBy: { createdAt: 'desc' }, take: 1 },
+        },
+      }),
+      this.prisma.settings.findUnique({ where: { id: 1 } }),
+    ]);
+    if (!order) return null;
+    return {
+      shop: shop
+        ? {
+            shopName: shop.shopName,
+            address: shop.address,
+            phone: shop.phone,
+            gstin: shop.gstin,
+            fssaiNo: shop.fssaiNo,
+            sacCode: shop.sacCode,
+          }
+        : null,
+      branch: {
+        id: order.branch.id,
+        code: order.branch.code,
+        name: order.branch.name,
+        address: order.branch.address,
+        phone: order.branch.phone,
+        gstin: order.branch.gstin,
+        fssaiNo: order.branch.fssaiNo,
+        isMain: order.branch.isMain,
+      },
+      customer: {
+        name: order.customer.name,
+        phone: order.customer.phone,
+        email: order.customer.email,
+        gstin: order.customer.gstin,
+      },
+      order: {
+        id: order.id,
+        orderNo: order.orderNo,
+        type: order.type,
+        status: order.status,
+        paymentStatus: order.paymentStatus,
+        billType: order.billType,
+        customerName: order.customerName,
+        customerGstin: order.customerGstin,
+        note: order.note,
+        tableLabel: order.table?.label ?? null,
+        subtotalPaise: order.subtotalPaise,
+        discountPaise: order.discountPaise,
+        couponCode: order.couponCode,
+        couponDiscountPaise: order.couponDiscountPaise,
+        taxablePaise: order.taxablePaise,
+        gstRateBp: order.gstRateBp,
+        cgstPaise: order.cgstPaise,
+        sgstPaise: order.sgstPaise,
+        totalPaise: order.totalPaise,
+        billToken: order.billToken,
+        createdAt: order.createdAt,
+        paidAt: order.paidAt,
+        items: order.items.map((i) => ({ name: i.name, qty: i.qty })),
+      },
+      invoice: order.invoice ? { number: order.invoice.number } : null,
+      payment: order.payments[0]
+        ? {
+            method: order.payments[0].method,
+            provider: order.payments[0].provider,
+            amountPaise: order.payments[0].amountPaise,
+          }
+        : null,
+      customerOrigin: config.CUSTOMER_ORIGIN,
     };
   }
 
@@ -300,6 +413,42 @@ export class ConnectionService {
     const otp = match(input.otpTemplateName, input.otpTemplateLanguage, 'AUTHENTICATION', 'otpTemplateName');
     const receipt = match(input.receiptTemplateName, input.receiptTemplateLanguage, 'UTILITY', 'receiptTemplateName');
 
+    if (otp && input.otpMapping !== undefined) {
+      const errs = validateTemplateMappingAgainstLead(otp, input.otpMapping, { kind: 'otp' });
+      if (errs.length) {
+        throw appError(400, 'VALIDATION', errs[0]!, { fieldErrors: { otpMapping: errs } });
+      }
+    }
+    if (receipt && input.receiptMapping !== undefined) {
+      const errs = validateTemplateMappingAgainstLead(receipt, input.receiptMapping, {
+        kind: 'receipt',
+        defaultHeaderImageUrl: this.defaultReceiptHeaderImageUrl(receipt.name),
+      });
+      if (errs.length) {
+        throw appError(400, 'VALIDATION', errs[0]!, { fieldErrors: { receiptMapping: errs } });
+      }
+    }
+
+    const cur = await this.getRow();
+    const curMappings = this.readMappings(cur);
+    const nextMappings: TemplateMappingsState = {
+      ...curMappings,
+      ...(input.otpTemplateName !== undefined
+        ? { otp: otp ? (input.otpMapping !== undefined ? input.otpMapping : cur.otpTemplateName === otp.name ? curMappings.otp ?? null : null) : null }
+        : {}),
+      ...(input.receiptTemplateName !== undefined
+        ? {
+            receipt: receipt
+              ? input.receiptMapping !== undefined
+                ? input.receiptMapping
+                : cur.receiptTemplateName === receipt.name
+                  ? curMappings.receipt ?? null
+                  : null
+              : null,
+          }
+        : {}),
+    };
+
     const row = await this.prisma.whatsAppConnection.update({
       where: { id: 1 },
       data: {
@@ -311,6 +460,7 @@ export class ConnectionService {
               receiptTemplateVarCount: receipt?.variableCount ?? null,
             }
           : {}),
+        templateMappings: nextMappings as Prisma.InputJsonValue,
         updatedById: actorId,
       },
     });
@@ -319,6 +469,8 @@ export class ConnectionService {
       otpTemplateLanguage: row.otpTemplateLanguage,
       receiptTemplateName: row.receiptTemplateName,
       receiptTemplateLanguage: row.receiptTemplateLanguage,
+      hasOtpMapping: Boolean(nextMappings.otp),
+      hasReceiptMapping: Boolean(nextMappings.receipt),
     });
     return this.toDto(row);
   }

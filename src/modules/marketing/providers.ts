@@ -1,5 +1,6 @@
 import { Logger } from '@nestjs/common';
-import type { TemplateInfo } from '../../shared';
+import type { TemplateButtonInfo, TemplateHeaderType, TemplateInfo } from '../../shared';
+import { extractBodyPlaceholders } from './template-variables';
 
 /**
  * WhatsApp sending port used by campaigns. Two adapters:
@@ -111,6 +112,13 @@ async function call(url: string, init: RequestInit & { token: string }): Promise
 
 const countVars = (body: string) => new Set([...body.matchAll(/\{\{\s*(\d+)\s*\}\}/g)].map((m) => m[1])).size;
 
+type RawLeadComponent = {
+  type?: string;
+  format?: string;
+  text?: string;
+  buttons?: { type?: string; text?: string; url?: string; example?: string[] }[];
+};
+
 type RawLeadTemplate = {
   name?: string;
   templateName?: string;
@@ -120,8 +128,10 @@ type RawLeadTemplate = {
   status?: string;
   body?: string;
   headerType?: string;
-  header?: { type?: string };
-  components?: { type?: string; format?: string; text?: string }[];
+  headerText?: string;
+  header?: { type?: string; text?: string };
+  buttons?: { type?: string; text?: string; url?: string; example?: string[] }[];
+  components?: RawLeadComponent[];
 };
 
 function extractTemplates(body: unknown): RawLeadTemplate[] {
@@ -144,11 +154,47 @@ function extractTemplateBody(t: RawLeadTemplate): string {
   return t.components?.find((c) => c.type?.toUpperCase() === 'BODY')?.text ?? '';
 }
 
-function hasLeadImageHeader(t: RawLeadTemplate): boolean {
-  if ((t.headerType ?? '').toUpperCase() === 'IMAGE') return true;
-  if ((t.header?.type ?? '').toUpperCase() === 'IMAGE') return true;
-  const header = t.components?.find((c) => c.type?.toUpperCase() === 'HEADER');
-  return header?.format?.toUpperCase() === 'IMAGE';
+function extractHeaderInfo(t: RawLeadTemplate): {
+  headerType: TemplateHeaderType;
+  headerText: string | null;
+  headerHasVariable: boolean;
+  hasImageHeader: boolean;
+} {
+  const headerComp = t.components?.find((c) => c.type?.toUpperCase() === 'HEADER');
+  const rawType = (t.headerType ?? t.header?.type ?? headerComp?.format ?? 'NONE').toUpperCase();
+  const headerType: TemplateHeaderType =
+    rawType === 'IMAGE' || rawType === 'TEXT' || rawType === 'DOCUMENT' || rawType === 'VIDEO' ? rawType : 'NONE';
+  const headerText = t.headerText ?? t.header?.text ?? headerComp?.text ?? null;
+  const headerHasVariable = Boolean(headerText && /\{\{\s*\d+\s*\}\}/.test(headerText));
+  return {
+    headerType,
+    headerText,
+    headerHasVariable,
+    hasImageHeader: headerType === 'IMAGE',
+  };
+}
+
+function extractButtonsInfo(t: RawLeadTemplate): { buttons: TemplateButtonInfo[]; buttonParamCount: number } {
+  const buttonsComp = t.components?.find((c) => c.type?.toUpperCase() === 'BUTTONS');
+  const rawButtons = t.buttons ?? buttonsComp?.buttons ?? [];
+  const isAuth = String(t.category ?? '').toUpperCase() === 'AUTHENTICATION';
+  const buttons: TemplateButtonInfo[] = rawButtons.map((b, index) => {
+    const type = String(b.type ?? 'QUICK_REPLY').toUpperCase();
+    const url = b.url;
+    const hasVarInUrl = Boolean(url && /\{\{\s*\d+\s*\}\}/.test(url));
+    const isOtpCopy = type === 'OTP' || type === 'COPY_CODE' || (isAuth && type === 'URL');
+    return {
+      index,
+      type,
+      ...(b.text ? { text: b.text } : {}),
+      ...(url ? { url } : {}),
+      hasVariable: hasVarInUrl || isOtpCopy,
+    };
+  });
+  const detectedCount = buttons.filter((b) => b.hasVariable).length;
+  // AUTHENTICATION templates with copy-code/one-tap buttons require buttonParams[0] (Meta #131008) even when Lead omits button metadata.
+  const buttonParamCount = isAuth && detectedCount === 0 ? 1 : detectedCount;
+  return { buttons, buttonParamCount };
 }
 
 export class InHouseProvider implements MessagingPort {
@@ -182,6 +228,9 @@ export class InHouseProvider implements MessagingPort {
     return extractTemplates(b)
       .map((t) => {
         const body = extractTemplateBody(t);
+        const bodyPlaceholders = extractBodyPlaceholders(body);
+        const header = extractHeaderInfo(t);
+        const { buttons, buttonParamCount } = extractButtonsInfo(t);
         return {
           name: String(t.name ?? t.templateName ?? ''),
           language: String(t.language ?? t.lang ?? 'en'),
@@ -189,7 +238,10 @@ export class InHouseProvider implements MessagingPort {
           status: String(t.status ?? 'APPROVED'),
           body,
           variableCount: countVars(body),
-          hasImageHeader: hasLeadImageHeader(t),
+          bodyPlaceholders,
+          ...header,
+          buttons,
+          buttonParamCount,
         };
       })
       .filter((t) => Boolean(t.name));
@@ -319,18 +371,23 @@ export class MetaCloudProvider implements MessagingPort {
     const b = (await call(this.url(`${this.wabaId}/message_templates?fields=name,language,status,category,components&limit=200`), {
       method: 'GET',
       token: this.token,
-    })) as { data?: { name: string; language: string; status: string; category: string; components?: { type: string; format?: string; text?: string }[] }[] } | null;
+    })) as { data?: RawLeadTemplate[] } | null;
     return (b?.data ?? []).map((t) => {
-      const body = t.components?.find((c) => c.type === 'BODY')?.text ?? '';
-      const header = t.components?.find((c) => c.type === 'HEADER');
+      const body = extractTemplateBody(t);
+      const bodyPlaceholders = extractBodyPlaceholders(body);
+      const header = extractHeaderInfo(t);
+      const { buttons, buttonParamCount } = extractButtonsInfo(t);
       return {
-        name: t.name,
-        language: t.language,
-        category: t.category,
-        status: t.status,
+        name: String(t.name ?? ''),
+        language: String(t.language ?? 'en'),
+        category: String(t.category ?? 'MARKETING'),
+        status: String(t.status ?? 'APPROVED'),
         body,
         variableCount: countVars(body),
-        hasImageHeader: header?.format === 'IMAGE',
+        bodyPlaceholders,
+        ...header,
+        buttons,
+        buttonParamCount,
       };
     });
   }

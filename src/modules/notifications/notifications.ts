@@ -7,6 +7,7 @@ import { appError } from '../../common/errors';
 import { AuditService } from '../../common/audit.service';
 import { ConnectionService } from '../marketing/connection.service';
 import { ProviderError } from '../marketing/providers';
+import { resolveTemplateMapping, type TemplateVariableContext } from '../marketing/template-variables';
 import { MarketingModule } from '../marketing/marketing.module';
 import {
   otpEmailTemplate,
@@ -77,7 +78,7 @@ export class ConnectionWhatsAppProvider implements WhatsAppProvider {
 
   constructor(
     private readonly connection: Pick<ConnectionService, 'port'> &
-      Partial<Pick<ConnectionService, 'getOtpTemplate' | 'getReceiptTemplate'>>,
+      Partial<Pick<ConnectionService, 'getOtpTemplate' | 'getReceiptTemplate' | 'getReceiptContext'>>,
     private readonly otpTemplate = config.WHATSAPP_OTP_TEMPLATE,
     private readonly otpLanguage = config.WHATSAPP_OTP_LANGUAGE,
   ) {}
@@ -88,13 +89,18 @@ export class ConnectionWhatsAppProvider implements WhatsAppProvider {
       throw new Error('WhatsApp OTP template is not configured');
     }
     const localMessageId = clientRef ?? `otp_${randomUUID()}`;
+    const resolved = tpl.mapping
+      ? resolveTemplateMapping(tpl.mapping, { otpCode: code, customer: { phone } })
+      : { bodyParams: [code], buttonParams: [code] };
+    const buttonParams = resolved.buttonParams?.length ? resolved.buttonParams : [code];
     const port = await this.connection.port();
     const res = await port.sendTemplate({
       to: toWaId(phone),
       template: tpl.name,
       language: tpl.language,
-      bodyParams: [code],
-      buttonParams: [code],
+      bodyParams: resolved.bodyParams,
+      buttonParams,
+      ...(resolved.headerImageUrl ? { headerImageUrl: resolved.headerImageUrl } : {}),
       clientRef: localMessageId,
     });
     return {
@@ -112,17 +118,57 @@ export class ConnectionWhatsAppProvider implements WhatsAppProvider {
       this.log.warn(`Skipped WhatsApp receipt for order #${args.orderNo} (no approved receipt template selected)`);
       return false;
     }
-    const customer = args.customerName?.trim() || 'Customer';
-    const orderRef = `#${args.orderNo}`;
-    const total = formatINR(args.totalPaise);
-    const bodyParams =
-      tpl.variableCount <= 0
-        ? []
-        : tpl.variableCount === 1
-          ? [args.invoiceNumber]
-          : tpl.variableCount === 2
-            ? [customer, orderRef]
-            : [customer, orderRef, total];
+
+    let bodyParams: string[];
+    let buttonParams: string[] | undefined;
+    let headerImageUrl: string | null | undefined = tpl.headerImageUrl;
+
+    if (tpl.mapping) {
+      const dbCtx = await this.connection.getReceiptContext?.(args.orderId).catch(() => null);
+      const ctx: TemplateVariableContext = {
+        ...dbCtx,
+        customer: {
+          name: args.customerName,
+          phone,
+          ...dbCtx?.customer,
+        },
+        order: dbCtx?.order ?? {
+          id: args.orderId,
+          orderNo: args.orderNo,
+          type: 'TAKEAWAY',
+          status: 'PLACED',
+          billType: 'GST',
+          customerName: args.customerName,
+          subtotalPaise: args.totalPaise,
+          discountPaise: 0,
+          couponDiscountPaise: 0,
+          taxablePaise: args.totalPaise,
+          gstRateBp: 0,
+          cgstPaise: 0,
+          sgstPaise: 0,
+          totalPaise: args.totalPaise,
+          billToken: args.billToken,
+        },
+        invoice: dbCtx?.invoice ?? { number: args.invoiceNumber },
+        customerOrigin: dbCtx?.customerOrigin ?? config.CUSTOMER_ORIGIN,
+      };
+      const resolved = resolveTemplateMapping(tpl.mapping, ctx, { defaultHeaderImageUrl: tpl.headerImageUrl });
+      bodyParams = resolved.bodyParams;
+      buttonParams = resolved.buttonParams;
+      headerImageUrl = resolved.headerImageUrl ?? tpl.headerImageUrl;
+    } else {
+      const customer = args.customerName?.trim() || 'Customer';
+      const orderRef = `#${args.orderNo}`;
+      const total = formatINR(args.totalPaise);
+      bodyParams =
+        tpl.variableCount <= 0
+          ? []
+          : tpl.variableCount === 1
+            ? [args.invoiceNumber]
+            : tpl.variableCount === 2
+              ? [customer, orderRef]
+              : [customer, orderRef, total];
+    }
 
     const port = await this.connection.port();
     await port.sendTemplate({
@@ -130,7 +176,8 @@ export class ConnectionWhatsAppProvider implements WhatsAppProvider {
       template: tpl.name,
       language: tpl.language,
       bodyParams,
-      ...(tpl.headerImageUrl ? { headerImageUrl: tpl.headerImageUrl } : {}),
+      ...(buttonParams?.length ? { buttonParams } : {}),
+      ...(headerImageUrl ? { headerImageUrl } : {}),
       clientRef: `receipt_${args.orderId}`,
     });
     return true;

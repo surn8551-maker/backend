@@ -55,11 +55,134 @@ export const connectionSchema = z
   .refine((c) => c.sendWindowStartHour < c.sendWindowEndHour, { path: ['sendWindowEndHour'], message: 'End must be after start' });
 export type ConnectionInput = z.infer<typeof connectionSchema>;
 
+export type TemplateVariableCategory =
+  | 'customer'
+  | 'order'
+  | 'items'
+  | 'branch'
+  | 'shop'
+  | 'payment'
+  | 'gst'
+  | 'totals'
+  | 'otp'
+  | 'static';
+
+export interface TemplateVariableFieldDef {
+  key: string;
+  label: string;
+  category: TemplateVariableCategory;
+  source: string;
+  example: string;
+  scopes: readonly ('otp' | 'receipt')[];
+}
+
+/**
+ * Extensible registry of Lakhan Food Corner fields available for WhatsApp template placeholders.
+ * Adding a new field here + a resolver in backend/src/modules/marketing/template-variables.ts
+ * automatically exposes it in Admin -> WhatsApp Connection dropdowns without touching send logic.
+ */
+export const WHATSAPP_TEMPLATE_FIELDS = [
+  // OTP
+  { key: 'otp.code', label: 'OTP verification code', category: 'otp', source: 'OtpChallenge / auth code', example: '654321', scopes: ['otp'] },
+
+  // Customer
+  { key: 'customer.name', label: 'Customer name', category: 'customer', source: 'Order.customerName ?? Customer.name', example: 'Priya', scopes: ['receipt'] },
+  { key: 'customer.phone', label: 'Customer phone (10-digit)', category: 'customer', source: 'Customer.phone', example: '9876543210', scopes: ['receipt'] },
+  { key: 'customer.waId', label: 'Customer WhatsApp ID', category: 'customer', source: 'toWaId(Customer.phone)', example: '919876543210', scopes: ['receipt'] },
+  { key: 'customer.email', label: 'Customer email', category: 'customer', source: 'Customer.email', example: 'priya@example.com', scopes: ['receipt'] },
+  { key: 'customer.gstin', label: 'Customer GSTIN', category: 'customer', source: 'Order.customerGstin ?? Customer.gstin', example: '36AABCU9603R1ZM', scopes: ['receipt'] },
+
+  // Order
+  { key: 'order.no', label: 'Order number (#42)', category: 'order', source: 'Order.orderNo', example: '#42', scopes: ['receipt'] },
+  { key: 'order.number', label: 'Order number (42)', category: 'order', source: 'Order.orderNo', example: '42', scopes: ['receipt'] },
+  { key: 'order.id', label: 'Order ID', category: 'order', source: 'Order.id', example: 'cm8xyz123', scopes: ['receipt'] },
+  { key: 'order.type', label: 'Order type (Dine-in / Takeaway)', category: 'order', source: 'Order.type', example: 'Takeaway', scopes: ['receipt'] },
+  { key: 'order.status', label: 'Order status', category: 'order', source: 'Order.status', example: 'PLACED', scopes: ['receipt'] },
+  { key: 'order.tableLabel', label: 'Table label', category: 'order', source: 'DiningTable.label', example: 'T4', scopes: ['receipt'] },
+  { key: 'order.note', label: 'Order note', category: 'order', source: 'Order.note', example: 'Less spicy', scopes: ['receipt'] },
+  { key: 'order.createdAt', label: 'Order date & time (IST)', category: 'order', source: 'Order.createdAt', example: '10 Dec 2026, 12:30 pm', scopes: ['receipt'] },
+  { key: 'order.billUrl', label: 'Shareable bill link', category: 'order', source: 'CUSTOMER_ORIGIN + /bill/ + Order.billToken', example: 'https://order.example.com/bill/tok_123', scopes: ['receipt'] },
+  { key: 'order.billToken', label: 'Bill token', category: 'order', source: 'Order.billToken', example: 'tok_123', scopes: ['receipt'] },
+
+  // Items
+  { key: 'items.summary', label: 'Items summary (2x Dish, ...)', category: 'items', source: 'OrderItem[] (qty + name)', example: '2x Paneer Tikka, 1x Butter Naan', scopes: ['receipt'] },
+  { key: 'items.count', label: 'Total item quantity', category: 'items', source: 'sum(OrderItem.qty)', example: '3', scopes: ['receipt'] },
+  { key: 'items.lineCount', label: 'Distinct items count', category: 'items', source: 'OrderItem[].length', example: '2', scopes: ['receipt'] },
+
+  // Branch
+  { key: 'branch.name', label: 'Branch name', category: 'branch', source: 'Branch.name', example: 'Kukatpally', scopes: ['receipt'] },
+  { key: 'branch.code', label: 'Branch code', category: 'branch', source: 'Branch.code', example: 'KUK', scopes: ['receipt'] },
+  { key: 'branch.address', label: 'Branch address', category: 'branch', source: 'Branch.isMain ? Settings.address : Branch.address', example: 'Road No 1, KPHB', scopes: ['receipt'] },
+  { key: 'branch.phone', label: 'Branch phone', category: 'branch', source: 'Branch.isMain ? Settings.phone : Branch.phone', example: '9876543210', scopes: ['receipt'] },
+  { key: 'branch.gstin', label: 'Branch GSTIN', category: 'branch', source: 'Branch.isMain ? Settings.gstin : Branch.gstin', example: '36AABFL1234F1Z5', scopes: ['receipt'] },
+  { key: 'branch.fssaiNo', label: 'Branch FSSAI number', category: 'branch', source: 'Branch.isMain ? Settings.fssaiNo : Branch.fssaiNo', example: '13624011000123', scopes: ['receipt'] },
+
+  // Shop
+  { key: 'shop.name', label: 'Shop name', category: 'shop', source: 'Settings.shopName', example: 'Lakhan Food Corner', scopes: ['otp', 'receipt'] },
+  { key: 'shop.address', label: 'Shop address', category: 'shop', source: 'Settings.address', example: 'Hyderabad', scopes: ['receipt'] },
+  { key: 'shop.phone', label: 'Shop phone', category: 'shop', source: 'Settings.phone', example: '9876543210', scopes: ['receipt'] },
+
+  // Payment
+  { key: 'payment.status', label: 'Payment status', category: 'payment', source: 'Order.paymentStatus', example: 'PAID', scopes: ['receipt'] },
+  { key: 'payment.method', label: 'Payment method', category: 'payment', source: 'Payment.method', example: 'UPI', scopes: ['receipt'] },
+  { key: 'payment.channel', label: 'Payment channel (Online / Counter)', category: 'payment', source: 'Payment.provider', example: 'ONLINE', scopes: ['receipt'] },
+  { key: 'payment.amount', label: 'Paid amount (₹)', category: 'payment', source: 'formatINR(Payment.amountPaise ?? Order.totalPaise)', example: '₹252.00', scopes: ['receipt'] },
+  { key: 'payment.paidAt', label: 'Paid date & time (IST)', category: 'payment', source: 'Order.paidAt', example: '10 Dec 2026, 12:31 pm', scopes: ['receipt'] },
+
+  // GST & Invoice
+  { key: 'gst.invoiceNumber', label: 'Invoice / Bill number', category: 'gst', source: 'Invoice.number', example: 'KUK/2627/000042', scopes: ['receipt'] },
+  { key: 'gst.billType', label: 'Bill type (GST / NON_GST)', category: 'gst', source: 'Order.billType', example: 'GST', scopes: ['receipt'] },
+  { key: 'gst.ratePercent', label: 'GST rate (%)', category: 'gst', source: 'Order.gstRateBp / 100', example: '5%', scopes: ['receipt'] },
+  { key: 'gst.taxableAmount', label: 'Taxable amount (₹)', category: 'gst', source: 'formatINR(Order.taxablePaise)', example: '₹240.00', scopes: ['receipt'] },
+  { key: 'gst.cgstAmount', label: 'CGST amount (₹)', category: 'gst', source: 'formatINR(Order.cgstPaise)', example: '₹6.00', scopes: ['receipt'] },
+  { key: 'gst.sgstAmount', label: 'SGST amount (₹)', category: 'gst', source: 'formatINR(Order.sgstPaise)', example: '₹6.00', scopes: ['receipt'] },
+  { key: 'gst.totalTaxAmount', label: 'Total GST (CGST + SGST) (₹)', category: 'gst', source: 'formatINR(Order.cgstPaise + Order.sgstPaise)', example: '₹12.00', scopes: ['receipt'] },
+  { key: 'gst.sacCode', label: 'SAC code', category: 'gst', source: 'Settings.sacCode', example: '996331', scopes: ['receipt'] },
+
+  // Totals & Discounts
+  { key: 'totals.subtotal', label: 'Subtotal (₹)', category: 'totals', source: 'formatINR(Order.subtotalPaise)', example: '₹260.00', scopes: ['receipt'] },
+  { key: 'totals.discount', label: 'Total discount (₹)', category: 'totals', source: 'formatINR(Order.discountPaise)', example: '₹20.00', scopes: ['receipt'] },
+  { key: 'totals.couponCode', label: 'Coupon code', category: 'totals', source: 'Order.couponCode', example: 'WELCOME20', scopes: ['receipt'] },
+  { key: 'totals.couponDiscount', label: 'Coupon discount (₹)', category: 'totals', source: 'formatINR(Order.couponDiscountPaise)', example: '₹20.00', scopes: ['receipt'] },
+  { key: 'totals.total', label: 'Grand total (₹)', category: 'totals', source: 'formatINR(Order.totalPaise)', example: '₹252.00', scopes: ['receipt'] },
+  { key: 'totals.totalPaise', label: 'Grand total (paise)', category: 'totals', source: 'String(Order.totalPaise)', example: '25200', scopes: ['receipt'] },
+
+  // Static
+  { key: 'static.text', label: 'Custom static text', category: 'static', source: 'Admin static input', example: 'Thank you for visiting!', scopes: ['otp', 'receipt'] },
+] as const satisfies readonly TemplateVariableFieldDef[];
+
+export type TemplateVariableFieldKey = (typeof WHATSAPP_TEMPLATE_FIELDS)[number]['key'];
+export const TEMPLATE_VARIABLE_FIELD_KEYS = WHATSAPP_TEMPLATE_FIELDS.map((f) => f.key) as [
+  TemplateVariableFieldKey,
+  ...TemplateVariableFieldKey[],
+];
+
+export const templatePlaceholderMappingSchema = z.object({
+  index: z.number().int().min(0).max(50),
+  field: z.enum(TEMPLATE_VARIABLE_FIELD_KEYS),
+  fallback: z.string().trim().max(200).optional(),
+});
+export type TemplatePlaceholderMapping = z.infer<typeof templatePlaceholderMappingSchema>;
+
+export const templateMappingConfigSchema = z.object({
+  body: z.array(templatePlaceholderMappingSchema).max(20).default([]),
+  headerImageUrl: z.string().trim().url('Enter a valid http(s) header image URL').max(500).nullable().optional().or(z.literal('')),
+  buttons: z.array(templatePlaceholderMappingSchema).max(5).optional(),
+});
+export type TemplateMappingConfig = z.infer<typeof templateMappingConfigSchema>;
+
+export interface TemplateMappingsState {
+  otp?: TemplateMappingConfig | null;
+  receipt?: TemplateMappingConfig | null;
+}
+
 export const selectedTemplatesSchema = z.object({
   otpTemplateName: z.string().trim().min(1).max(120).nullable().optional(),
   otpTemplateLanguage: z.string().trim().min(1).max(32).nullable().optional(),
+  otpMapping: templateMappingConfigSchema.nullable().optional(),
   receiptTemplateName: z.string().trim().min(1).max(120).nullable().optional(),
   receiptTemplateLanguage: z.string().trim().min(1).max(32).nullable().optional(),
+  receiptMapping: templateMappingConfigSchema.nullable().optional(),
 });
 export type SelectedTemplatesInput = z.infer<typeof selectedTemplatesSchema>;
 
@@ -96,8 +219,10 @@ export interface ConnectionDto {
   activeOtpTemplate?: string | null;
   otpTemplateName?: string | null;
   otpTemplateLanguage?: string | null;
+  otpMapping?: TemplateMappingConfig | null;
   receiptTemplateName?: string | null;
   receiptTemplateLanguage?: string | null;
+  receiptMapping?: TemplateMappingConfig | null;
   /** Inbound webhook verification status and recent delivery log (separate from outbound Test Connection). */
   lastWebhookAt?: string | null;
   lastWebhookOk?: boolean | null;
@@ -105,6 +230,16 @@ export interface ConnectionDto {
   lastWebhookMessage?: string | null;
   webhookLogs?: WebhookLogEntry[];
   outboundLogs?: WebhookLogEntry[];
+}
+
+export type TemplateHeaderType = 'NONE' | 'TEXT' | 'IMAGE' | 'DOCUMENT' | 'VIDEO';
+
+export interface TemplateButtonInfo {
+  index: number;
+  type: string;
+  text?: string;
+  url?: string;
+  hasVariable: boolean;
 }
 
 export interface TemplateInfo {
@@ -115,7 +250,14 @@ export interface TemplateInfo {
   body: string;
   /** Number of {{n}} placeholders in the body. */
   variableCount: number;
+  /** Sorted placeholder indices found in body (e.g. [1, 2, 3]). */
+  bodyPlaceholders?: number[];
   hasImageHeader: boolean;
+  headerType?: TemplateHeaderType;
+  headerText?: string | null;
+  headerHasVariable?: boolean;
+  buttons?: TemplateButtonInfo[];
+  buttonParamCount?: number;
 }
 
 // ---------- Audience ----------

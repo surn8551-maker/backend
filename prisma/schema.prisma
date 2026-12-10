@@ -639,6 +639,7 @@ model WhatsAppConnection {
   receiptTemplateName     String?
   receiptTemplateLanguage String?
   receiptTemplateVarCount Int?
+  templateMappings        Json?
   lastTestAt              DateTime?
   lastTestOk          Boolean?
   lastTestMessage     String?
