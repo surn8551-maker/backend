@@ -21,7 +21,7 @@ export class SettingsService {
     return this.forBranch(await this.branches.main());
   }
 
-  /** Shop details as printed on this branch's bills. The main branch uses the shop settings. */
+  /** Shop details as printed on this branch's bills. The main branch uses the settings. */
   async forBranch(b: Branch): Promise<Settings> {
     const s = await this.getRow();
     return {
