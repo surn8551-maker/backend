@@ -1,4 +1,4 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import { Prisma, type PaymentMethod } from '@prisma/client';
 import {
   canTransition,
@@ -24,6 +24,7 @@ import { assertBranchAccess } from '../../common/auth';
 import { SettingsService } from '../settings/settings';
 import { NotificationsService } from '../notifications/notifications';
 import { BranchesService, CouponsService } from '../branches/branches';
+import { PrintingService } from '../printing/printing';
 import { atBranch, offersAt, toOfferRule } from '../menu/menu';
 import { appError, notFound } from '../../common/errors';
 import { branchWhere, type StaffPrincipal } from '../../common/auth';
@@ -126,6 +127,7 @@ export class OrdersService {
     private readonly notify: NotificationsService,
     private readonly branches: BranchesService,
     private readonly coupons: CouponsService,
+    @Optional() private readonly printing?: PrintingService,
   ) {}
 
   /** Server-side price calculation. The client never sends prices. */
@@ -323,7 +325,8 @@ export class OrdersService {
         include: orderInclude,
       });
     });
-    // After commit: share the bill on WhatsApp/Email and alert the owner via email (if configured). Failures never undo payment.
+    // After commit: share the bill on WhatsApp/Email and enqueue KOT print job. Failures never undo payment.
+    void this.printing?.enqueueKotForPaidOrder(order.id, order.branchId);
     void this.dispatchWhatsAppReceipt(order);
     if (order.customer.email) {
       void this.notify.sendPaidOrderEmail(order.customer.email, {

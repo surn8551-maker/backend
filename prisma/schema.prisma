@@ -147,6 +147,8 @@ model Branch {
   exclusiveItems MenuItem[]
   categories    Category[]
   staffBranches EmployeeBranch[]
+  printer       BranchPrinter?
+  printJobs     PrintJob[]
 }
 
 /// Per-branch price and availability. No row = main price, available. Not used for the main branch.
@@ -346,6 +348,7 @@ model Order {
   payments       Payment[]
   invoice        Invoice?
   events         OrderEvent[]
+  printJobs      PrintJob[]
 
   @@index([status, createdAt])
   @@index([paymentStatus, createdAt])
@@ -697,4 +700,86 @@ model IntegrationApiKey {
   createdAt   DateTime  @default(now())
   lastUsedAt  DateTime?
   revokedAt   DateTime?
+}
+
+enum PrinterConnectionType {
+  BROWSER
+  USB
+  LAN
+  BLUETOOTH
+}
+
+enum PrinterTransport {
+  BROWSER_DIALOG
+  RAWBT
+  LOCAL_CONNECTOR
+}
+
+enum PrinterStatus {
+  UNKNOWN
+  ONLINE
+  OFFLINE
+  ERROR
+}
+
+enum PrintJobKind {
+  KOT
+  TEST_KOT
+}
+
+enum PrintJobStatus {
+  PENDING
+  CLAIMED
+  PRINTED
+  FAILED
+}
+
+/// Branch-wise KOT printer configuration and live status.
+model BranchPrinter {
+  id                String                @id @default(cuid())
+  branchId          String                @unique
+  branch            Branch                @relation(fields: [branchId], references: [id], onDelete: Cascade)
+  name              String                @default("Kitchen Printer")
+  enabled           Boolean               @default(false)
+  connectionType    PrinterConnectionType @default(BROWSER)
+  transport         PrinterTransport      @default(BROWSER_DIALOG)
+  connectorUrl      String                @default("")
+  connectorTokenEnc String?
+  lanHost           String                @default("")
+  lanPort           Int                   @default(9100)
+  deviceName        String                @default("")
+  paperWidth        Int                   @default(80)
+  autoPrintKot      Boolean               @default(true)
+  status            PrinterStatus         @default(UNKNOWN)
+  lastSeenAt        DateTime?
+  lastTestAt        DateTime?
+  lastTestOk        Boolean?
+  lastError         String?
+  updatedAt         DateTime              @updatedAt
+  updatedById       String?
+  jobs              PrintJob[]
+}
+
+/// Authoritative KOT print job queue with per-order duplicate prevention.
+model PrintJob {
+  id              String         @id @default(cuid())
+  orderId         String?
+  order           Order?         @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  branchId        String
+  branch          Branch         @relation(fields: [branchId], references: [id], onDelete: Cascade)
+  printerId       String?
+  printer         BranchPrinter? @relation(fields: [printerId], references: [id], onDelete: SetNull)
+  kind            PrintJobKind   @default(KOT)
+  status          PrintJobStatus @default(PENDING)
+  attempts        Int            @default(0)
+  claimedByDevice String?
+  claimedAt       DateTime?
+  printedAt       DateTime?
+  failedAt        DateTime?
+  lastError       String?
+  createdAt       DateTime       @default(now())
+  updatedAt       DateTime       @updatedAt
+
+  @@unique([orderId, kind])
+  @@index([branchId, status, createdAt])
 }

@@ -15,6 +15,7 @@ import { MarketingModule } from './modules/marketing/marketing.module';
 import { BranchesModule } from './modules/branches/branches';
 import { UploadsModule } from './modules/uploads/uploads';
 import { QrOrderModule } from './modules/qr-order/qr-order';
+import { PrintingModule } from './modules/printing/printing';
 import { SkipThrottle } from '@nestjs/throttler';
 
 @Controller('health')
@@ -46,6 +47,7 @@ class HealthController {
     MarketingModule,
     UploadsModule,
     QrOrderModule,
+    PrintingModule,
   ],
   controllers: [HealthController],
   providers: [{ provide: APP_GUARD, useClass: ThrottlerGuard }],

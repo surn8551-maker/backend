@@ -8,3 +8,4 @@ export * from './csv';
 export * from './schemas';
 export * from './types';
 export * from './marketing';
+export * from './printing';
