@@ -748,7 +748,9 @@ model BranchPrinter {
   lanHost           String                @default("")
   lanPort           Int                   @default(9100)
   deviceName        String                @default("")
+  paperPreset       String                @default("80MM")
   paperWidth        Int                   @default(80)
+  printableWidthMm  Int                   @default(72)
   autoPrintKot      Boolean               @default(true)
   status            PrinterStatus         @default(UNKNOWN)
   lastSeenAt        DateTime?

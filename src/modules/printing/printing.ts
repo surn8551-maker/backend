@@ -16,11 +16,15 @@ import {
 import type { Branch, BranchPrinter, PrintJob } from '@prisma/client';
 import {
   branchPrinterConfigSchema,
+  defaultPrintableWidth,
+  inferPaperPreset,
+  PAPER_PRESETS,
   printerHeartbeatSchema,
   printJobClaimSchema,
   printJobFailSchema,
   type BranchPrinterConfigInput,
   type BranchPrinterDto,
+  type PaperPreset,
   type PrinterHeartbeatInput,
   type PrintersOverviewDto,
   type PrintJobDto,
@@ -43,6 +47,14 @@ const testKotSchema = z.object({
 });
 
 function toPrinterDto(b: Branch, p: BranchPrinter | null): BranchPrinterDto {
+  const paperWidth = p?.paperWidth ?? 80;
+  const printableWidthMm = p?.printableWidthMm ?? defaultPrintableWidth(paperWidth);
+  const rawPreset = p?.paperPreset;
+  const paperPreset: PaperPreset =
+    rawPreset && (PAPER_PRESETS as readonly string[]).includes(rawPreset)
+      ? (rawPreset as PaperPreset)
+      : inferPaperPreset(paperWidth, printableWidthMm);
+
   return {
     id: p?.id ?? `pending_${b.id}`,
     branchId: b.id,
@@ -57,7 +69,9 @@ function toPrinterDto(b: Branch, p: BranchPrinter | null): BranchPrinterDto {
     lanHost: p?.lanHost ?? '',
     lanPort: p?.lanPort ?? 9100,
     deviceName: p?.deviceName ?? '',
-    paperWidth: p?.paperWidth === 58 ? 58 : 80,
+    paperPreset,
+    paperWidth,
+    printableWidthMm,
     autoPrintKot: p?.autoPrintKot ?? true,
     status: p?.status ?? 'UNKNOWN',
     lastSeenAt: iso(p?.lastSeenAt),
@@ -131,7 +145,9 @@ export class PrintingService {
         lanHost: input.lanHost ?? '',
         lanPort: input.lanPort,
         deviceName: input.deviceName ?? '',
+        paperPreset: input.paperPreset,
         paperWidth: input.paperWidth,
+        printableWidthMm: input.printableWidthMm,
         autoPrintKot: input.autoPrintKot,
         updatedById: actorId,
       },
@@ -145,7 +161,9 @@ export class PrintingService {
         lanHost: input.lanHost ?? '',
         lanPort: input.lanPort,
         deviceName: input.deviceName ?? '',
+        paperPreset: input.paperPreset,
         paperWidth: input.paperWidth,
+        printableWidthMm: input.printableWidthMm,
         autoPrintKot: input.autoPrintKot,
         updatedById: actorId,
       },
