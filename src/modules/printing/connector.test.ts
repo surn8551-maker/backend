@@ -45,11 +45,30 @@ describe('Local Print Connector (USB / LAN)', () => {
   it('verifies /health, enforces token auth, dispatches LAN/USB ESC/POS bytes, and returns 501 for Bluetooth', async () => {
     const lanSender = vi.fn(async () => {});
     const usbSender = vi.fn(async () => {});
-    const server = createConnectorServer({ token: 'secret_123', lanSender, usbSender });
+    const printersLister = vi.fn(async () => [
+      { name: 'EPSON_TM_T82', driverName: 'Generic / Text Only', portName: 'USB001', status: 'Normal' },
+    ]);
+    const server = createConnectorServer({ token: 'secret_123', lanSender, usbSender, printersLister });
 
     const health = await invoke(server, 'GET', '/health');
     expect(health.status).toBe(200);
-    expect(health.json).toEqual({ ok: true, service: 'lfc-printer-connector' });
+    expect(health.json).toMatchObject({
+      ok: true,
+      service: 'lfc-printer-connector',
+      authRequired: true,
+      capabilities: { usb: true, lan: true, bluetooth: false, discovery: true },
+    });
+
+    // Rejects unauthorized /printers
+    const unauthPrinters = await invoke(server, 'GET', '/printers');
+    expect(unauthPrinters.status).toBe(401);
+
+    // Lists installed printers when authorized
+    const printersOk = await invoke(server, 'GET', '/printers', { authorization: 'Bearer secret_123' });
+    expect(printersOk.status).toBe(200);
+    expect(printersOk.json.printers).toEqual([
+      { name: 'EPSON_TM_T82', driverName: 'Generic / Text Only', portName: 'USB001', status: 'Normal' },
+    ]);
 
     // Allows HTTPS Admin origin -> localhost Private Network Access preflight
     const preflight = await invoke(server, 'OPTIONS', '/print', {

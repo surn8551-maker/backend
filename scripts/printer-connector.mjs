@@ -125,6 +125,49 @@ public class RawPrinter {
   }
 }
 
+/** Lists locally installed OS printers (Windows PowerShell Get-Printer / InstalledPrinters, or CUPS lpstat). */
+export async function listSystemPrinters() {
+  if (process.platform === 'win32') {
+    const ps = `
+$ErrorActionPreference = 'Stop'
+if (Get-Command Get-Printer -ErrorAction SilentlyContinue) {
+  $list = @(Get-Printer | Select-Object @{n='name';e={$_.Name}}, @{n='driverName';e={$_.DriverName}}, @{n='portName';e={$_.PortName}}, @{n='status';e={[string]$_.PrinterStatus}})
+} else {
+  Add-Type -AssemblyName System.Drawing
+  $list = @([System.Drawing.Printing.PrinterSettings]::InstalledPrinters | ForEach-Object { @{ name = [string]$_; driverName = ''; portName = ''; status = 'Installed' } })
+}
+$list | ConvertTo-Json -Compress
+`;
+    const { stdout } = await execFileAsync('powershell', ['-NoProfile', '-NonInteractive', '-Command', ps], {
+      timeout: 10_000,
+    });
+    const trimmed = String(stdout || '').trim();
+    if (!trimmed) return [];
+    const parsed = JSON.parse(trimmed);
+    const arr = Array.isArray(parsed) ? parsed : [parsed];
+    return arr
+      .filter((p) => p && typeof p.name === 'string' && p.name.trim())
+      .map((p) => ({
+        name: String(p.name).trim(),
+        driverName: String(p.driverName || '').trim(),
+        portName: String(p.portName || '').trim(),
+        status: String(p.status || 'Unknown').trim(),
+      }));
+  }
+
+  const { stdout } = await execFileAsync('lpstat', ['-p'], { timeout: 10_000 }).catch(() => ({ stdout: '' }));
+  return String(stdout || '')
+    .split(/\r?\n/)
+    .map((line) => line.match(/^printer\s+(\S+)\s+(.+)$/i))
+    .filter(Boolean)
+    .map((m) => ({
+      name: m[1],
+      driverName: '',
+      portName: 'CUPS',
+      status: m[2].trim(),
+    }));
+}
+
 export function createConnectorServer({
   token = process.env.PRINTER_CONNECTOR_TOKEN ?? '',
   allowedOrigins = (process.env.PRINTER_CONNECTOR_ORIGINS ?? '')
@@ -133,8 +176,17 @@ export function createConnectorServer({
     .filter(Boolean),
   lanSender = sendToLanPrinter,
   usbSender = sendToUsbPrinter,
+  printersLister = listSystemPrinters,
 } = {}) {
   const origins = allowedOrigins.length ? allowedOrigins : DEFAULT_ORIGINS;
+
+  const isAuthorized = (req) => {
+    if (!token) return true;
+    const auth = String(req.headers.authorization || '').replace(/^Bearer\s+/i, '').trim();
+    const hdr = String(req.headers['x-connector-token'] || '').trim();
+    const presented = auth || hdr;
+    return Boolean(presented && safeEqual(presented, token));
+  };
 
   const setCors = (req, res) => {
     const origin = req.headers.origin;
@@ -165,17 +217,35 @@ export function createConnectorServer({
 
     const url = new URL(req.url || '/', 'http://127.0.0.1');
     if (req.method === 'GET' && url.pathname === '/health') {
-      return json(res, 200, { ok: true, service: 'lfc-printer-connector' });
+      return json(res, 200, {
+        ok: true,
+        service: 'lfc-printer-connector',
+        platform: process.platform,
+        authRequired: Boolean(token),
+        capabilities: {
+          usb: true,
+          lan: true,
+          bluetooth: false,
+          discovery: true,
+        },
+      });
+    }
+
+    if (req.method === 'GET' && url.pathname === '/printers') {
+      if (!isAuthorized(req)) {
+        return json(res, 401, { error: 'Unauthorized connector token' });
+      }
+      try {
+        const printers = await printersLister();
+        return json(res, 200, { ok: true, platform: process.platform, printers });
+      } catch (err) {
+        return json(res, 500, { error: err instanceof Error ? err.message : 'Failed to enumerate printers' });
+      }
     }
 
     if (req.method === 'POST' && url.pathname === '/print') {
-      if (token) {
-        const auth = String(req.headers.authorization || '').replace(/^Bearer\s+/i, '').trim();
-        const hdr = String(req.headers['x-connector-token'] || '').trim();
-        const presented = auth || hdr;
-        if (!presented || !safeEqual(presented, token)) {
-          return json(res, 401, { error: 'Unauthorized connector token' });
-        }
+      if (!isAuthorized(req)) {
+        return json(res, 401, { error: 'Unauthorized connector token' });
       }
 
       let raw = '';
