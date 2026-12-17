@@ -1,16 +1,18 @@
 import { Body, Controller, Delete, Get, HttpCode, Injectable, Module, Param, Patch, Post, Put, UseGuards, Query } from '@nestjs/common';
-import type { Branch, Category, MenuItem, Offer } from '@prisma/client';
+import type { Branch, Category, MenuItem, MenuItemVariant, Offer } from '@prisma/client';
 import {
   availabilitySchema,
   bestOffer,
   branchPriceSchema,
   categorySchema,
+  formatServingSize,
   menuItemSchema,
   offerSchema,
   type CategoryDto,
   type CategoryInput,
   type MenuItemDto,
   type MenuItemInput,
+  type MenuItemVariantDto,
   type OfferDto,
   type OfferInput,
   type OfferRule,
@@ -38,7 +40,17 @@ export const toOfferRule = (o: Offer): OfferRule => ({
   endsAt: o.endsAt,
 });
 
-const itemDto = (i: MenuItem): MenuItemDto => ({
+const variantDto = (v: MenuItemVariant): MenuItemVariantDto => ({
+  id: v.id,
+  quantity: v.quantity,
+  unit: v.unit,
+  label: v.label,
+  pricePaise: v.pricePaise,
+  sortOrder: v.sortOrder,
+  available: v.available,
+});
+
+const itemDto = (i: MenuItem & { variants?: MenuItemVariant[] }): MenuItemDto => ({
   id: i.id,
   categoryId: i.categoryId,
   branchId: i.branchId ?? null,
@@ -49,6 +61,7 @@ const itemDto = (i: MenuItem): MenuItemDto => ({
   available: i.available,
   imageUrl: i.imageUrl,
   sortOrder: i.sortOrder,
+  variants: (i.variants ?? []).map(variantDto),
 });
 
 /** Live-able offers strictly assigned to this branch. */
@@ -89,7 +102,13 @@ export class MenuService {
     return this.prisma.category.findMany({
       where: { deletedAt: null, branchId, ...(onlyActive ? { active: true } : {}) },
       orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }],
-      include: { items: { where: { deletedAt: null }, orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }] } },
+      include: {
+        items: {
+          where: { deletedAt: null },
+          orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }],
+          include: { variants: { orderBy: [{ sortOrder: 'asc' }, { pricePaise: 'asc' }] } },
+        },
+      },
     });
   }
 
@@ -110,7 +129,19 @@ export class MenuService {
           const i = atBranch(base, branch, own.get(base.id));
           const best = bestOffer({ menuItemId: i.id, categoryId: i.categoryId, unitPricePaise: i.pricePaise }, rules, now);
           const on = best !== null && best.discountPerUnitPaise > 0;
-          return { ...itemDto(i), mainPricePaise: null, offerPricePaise: on ? i.pricePaise - best.discountPerUnitPaise : null, offerName: on ? best.offer.name : null };
+          const dto = itemDto(i);
+          const variants = (dto.variants ?? []).map((v) => {
+            const vb = bestOffer({ menuItemId: i.id, categoryId: i.categoryId, unitPricePaise: v.pricePaise }, rules, now);
+            const von = vb !== null && vb.discountPerUnitPaise > 0;
+            return { ...v, offerPricePaise: von ? v.pricePaise - vb.discountPerUnitPaise : null };
+          });
+          return {
+            ...dto,
+            variants,
+            mainPricePaise: null,
+            offerPricePaise: on ? i.pricePaise - best.discountPerUnitPaise : null,
+            offerName: on ? best.offer.name : null,
+          };
         }),
     }));
   }
@@ -199,8 +230,33 @@ export class MenuService {
     if (cat.branchId !== branchId) {
       throw appError(403, 'FORBIDDEN', 'Choose a category belonging to this branch');
     }
-    const i = await this.prisma.menuItem.create({ data: { ...input, branchId, imageUrl: input.imageUrl || null } });
-    await this.audit.log(actor.id, 'menuItem.create', 'MenuItem', i.id, { pricePaise: i.pricePaise, branchId });
+    const variants = input.variants ?? [];
+    const basePricePaise = variants.length > 0 ? Math.min(...variants.map((v) => v.pricePaise)) : input.pricePaise;
+    const { variants: _v, ...itemFields } = input;
+    const i = await this.prisma.menuItem.create({
+      data: {
+        ...itemFields,
+        pricePaise: basePricePaise,
+        branchId,
+        imageUrl: input.imageUrl || null,
+        ...(variants.length > 0
+          ? {
+              variants: {
+                create: variants.map((v, idx) => ({
+                  quantity: v.quantity,
+                  unit: v.unit,
+                  label: formatServingSize(v.quantity, v.unit),
+                  pricePaise: v.pricePaise,
+                  sortOrder: v.sortOrder ?? idx,
+                  available: v.available ?? true,
+                })),
+              },
+            }
+          : {}),
+      },
+      include: { variants: { orderBy: [{ sortOrder: 'asc' }, { pricePaise: 'asc' }] } },
+    });
+    await this.audit.log(actor.id, 'menuItem.create', 'MenuItem', i.id, { pricePaise: i.pricePaise, branchId, variants: variants.length });
     return itemDto(i);
   }
 
@@ -216,7 +272,37 @@ export class MenuService {
     if (cat.branchId !== branchId) {
       throw appError(403, 'FORBIDDEN', 'Choose a category belonging to this branch');
     }
-    const i = await this.prisma.menuItem.update({ where: { id }, data: { ...input, branchId, imageUrl: input.imageUrl || null } });
+    const variants = input.variants ?? [];
+    const basePricePaise = variants.length > 0 ? Math.min(...variants.map((v) => v.pricePaise)) : input.pricePaise;
+    const { variants: _v, ...itemFields } = input;
+    const i = await this.prisma.$transaction(async (tx) => {
+      await tx.menuItemVariant.deleteMany({ where: { menuItemId: id } });
+      return tx.menuItem.update({
+        where: { id },
+        data: {
+          ...itemFields,
+          pricePaise: basePricePaise,
+          branchId,
+          imageUrl: input.imageUrl || null,
+          ...(variants.length > 0
+            ? {
+                variants: {
+                  create: variants.map((v, idx) => ({
+                    ...(v.id ? { id: v.id } : {}),
+                    quantity: v.quantity,
+                    unit: v.unit,
+                    label: formatServingSize(v.quantity, v.unit),
+                    pricePaise: v.pricePaise,
+                    sortOrder: v.sortOrder ?? idx,
+                    available: v.available ?? true,
+                  })),
+                },
+              }
+            : {}),
+        },
+        include: { variants: { orderBy: [{ sortOrder: 'asc' }, { pricePaise: 'asc' }] } },
+      });
+    });
     if (before.imageUrl && before.imageUrl !== i.imageUrl) await this.uploads.removeIfOwned(before.imageUrl);
     if (before.pricePaise !== i.pricePaise) {
       await this.audit.log(actor.id, 'menuItem.price', 'MenuItem', id, { from: before.pricePaise, to: i.pricePaise });

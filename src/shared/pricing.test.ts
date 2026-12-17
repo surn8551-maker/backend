@@ -154,3 +154,28 @@ describe('validation & csv', () => {
     expect(csvCell('-1+cmd')).toBe(`'-1+cmd`);
   });
 });
+
+describe('serving size variants', () => {
+  it('prices multiple variants of the same menu item independently with offers and GST', () => {
+    const b = computeBill({
+      items: [
+        { menuItemId: 'chicken-lollipop', variantId: 'v3', variantLabel: '3 pcs', categoryId: 'c1', name: 'Chicken Lollipop', unitPricePaise: 20000, qty: 1 },
+        { menuItemId: 'chicken-lollipop', variantId: 'v6', variantLabel: '6 pcs', categoryId: 'c1', name: 'Chicken Lollipop', unitPricePaise: 30000, qty: 2 },
+      ],
+      offers: [offer({ itemId: 'chicken-lollipop', value: 10 })],
+      now,
+      billType: 'GST',
+      gstEnabled: true,
+      gstRateBp: 500,
+    });
+    expect(b.lines).toHaveLength(2);
+    expect(b.lines[0]?.variantLabel).toBe('3 pcs');
+    expect(b.lines[1]?.variantLabel).toBe('6 pcs');
+    expect(b.subtotalPaise).toBe(80000);
+    expect(b.discountPaise).toBe(8000);
+    expect(b.taxablePaise).toBe(72000);
+    expect(b.cgstPaise).toBe(1800);
+    expect(b.sgstPaise).toBe(1800);
+    expect(b.totalPaise).toBe(75600);
+  });
+});

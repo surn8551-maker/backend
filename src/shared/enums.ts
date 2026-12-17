@@ -48,6 +48,23 @@ export type Role = (typeof ROLES)[number];
 export const OFFER_TYPES = ['PERCENT', 'FLAT'] as const;
 export type OfferType = (typeof OFFER_TYPES)[number];
 
+export const SERVING_UNITS = ['ML', 'L', 'GRAMS', 'KG', 'PCS', 'PLATE'] as const;
+export type ServingUnit = (typeof SERVING_UNITS)[number];
+
+export const SERVING_UNIT_LABELS: Record<ServingUnit, string> = {
+  ML: 'ml',
+  L: 'L',
+  GRAMS: 'grams',
+  KG: 'kg',
+  PCS: 'pcs',
+  PLATE: 'plate',
+};
+
+export function formatServingSize(quantity: number, unit: ServingUnit): string {
+  const cleanQty = Number.isInteger(quantity) ? String(quantity) : String(Number(quantity.toFixed(2)));
+  return `${cleanQty} ${SERVING_UNIT_LABELS[unit]}`;
+}
+
 export const ATTENDANCE_STATUSES = [
   'PRESENT',
   'HALF_DAY',

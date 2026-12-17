@@ -88,6 +88,8 @@ export function toOrderDto(o: OrderRow): OrderDto {
     items: o.items.map((i) => ({
       id: i.id,
       menuItemId: i.menuItemId,
+      variantId: i.variantId ?? null,
+      variantLabel: i.variantLabel ?? null,
       name: i.name,
       qty: i.qty,
       unitPricePaise: i.unitPricePaise,
@@ -133,30 +135,64 @@ export class OrdersService {
   /** Server-side price calculation. The client never sends prices. */
   async quote(input: QuoteOrderInput, customerId: string) {
     const branch = await this.branches.openByCode(input.branchCode);
-    // Merge duplicate lines for the same item.
-    const qtyById = new Map<string, number>();
-    for (const l of input.items) qtyById.set(l.menuItemId, (qtyById.get(l.menuItemId) ?? 0) + l.qty);
-    if ([...qtyById.values()].some((q) => q > 50)) throw appError(400, 'QTY_LIMIT', 'Maximum 50 of one item per order');
+    // Merge duplicate lines for the same (item, variant) pair.
+    const lineByKey = new Map<string, { menuItemId: string; variantId?: string; qty: number }>();
+    for (const l of input.items) {
+      const key = `${l.menuItemId}::${l.variantId ?? ''}`;
+      const existing = lineByKey.get(key);
+      lineByKey.set(key, {
+        menuItemId: l.menuItemId,
+        variantId: l.variantId,
+        qty: (existing?.qty ?? 0) + l.qty,
+      });
+    }
+    const requestedLines = [...lineByKey.values()];
+    if (requestedLines.some((l) => l.qty > 50)) throw appError(400, 'QTY_LIMIT', 'Maximum 50 of one item per order');
 
-    const ids = [...qtyById.keys()];
+    const ids = [...new Set(requestedLines.map((l) => l.menuItemId))];
     const [baseRows, offers, settings] = await Promise.all([
-      this.prisma.menuItem.findMany({ where: { id: { in: ids } }, include: { category: true, branchItems: { where: { branchId: branch.id } } } }),
+      this.prisma.menuItem.findMany({
+        where: { id: { in: ids } },
+        include: {
+          category: true,
+          variants: { orderBy: [{ sortOrder: 'asc' }, { pricePaise: 'asc' }] },
+          branchItems: { where: { branchId: branch.id } },
+        },
+      }),
       this.prisma.offer.findMany({ where: offersAt(branch.id) }),
       this.settings.getRow(),
     ]);
     const rows = baseRows.map((r) => atBranch(r, branch, r.branchItems[0]));
     const byId = new Map(rows.map((r) => [r.id, r]));
-    const unavailable = ids.filter((id) => {
-      const r = byId.get(id);
-      return !r || r.deletedAt || !r.available || !r.category.active || r.category.deletedAt || r.branchId !== branch.id;
-    });
+    const unavailable = requestedLines
+      .filter((l) => {
+        const r = byId.get(l.menuItemId);
+        if (!r || r.deletedAt || !r.available || !r.category.active || r.category.deletedAt || r.branchId !== branch.id) {
+          return true;
+        }
+        if (r.variants.length > 0) {
+          const v = l.variantId ? r.variants.find((x) => x.id === l.variantId) : undefined;
+          return !v || !v.available;
+        }
+        return false;
+      })
+      .map((l) => l.menuItemId);
     if (unavailable.length) {
-      throw appError(409, 'ITEMS_UNAVAILABLE', 'Some items in your cart are no longer available', { unavailableItemIds: unavailable });
+      throw appError(409, 'ITEMS_UNAVAILABLE', 'Some items in your cart are no longer available', { unavailableItemIds: [...new Set(unavailable)] });
     }
     const priced = {
-      items: ids.map((id) => {
-        const r = byId.get(id)!;
-        return { menuItemId: id, categoryId: r.categoryId, name: r.name, unitPricePaise: r.pricePaise, qty: qtyById.get(id)! };
+      items: requestedLines.map((l) => {
+        const r = byId.get(l.menuItemId)!;
+        const v = r.variants.length > 0 ? r.variants.find((x) => x.id === l.variantId)! : null;
+        return {
+          menuItemId: l.menuItemId,
+          variantId: v?.id ?? null,
+          variantLabel: v?.label ?? null,
+          categoryId: r.categoryId,
+          name: r.name,
+          unitPricePaise: v ? v.pricePaise : r.pricePaise,
+          qty: l.qty,
+        };
       }),
       offers: offers.map(toOfferRule),
       now: new Date(),
@@ -184,7 +220,17 @@ export class OrdersService {
       cgstPaise: b.cgstPaise,
       sgstPaise: b.sgstPaise,
       totalPaise: b.totalPaise,
-      lines: b.lines.map((l) => ({ menuItemId: l.menuItemId, name: l.name, qty: l.qty, lineSubtotalPaise: l.lineSubtotalPaise, lineTotalPaise: l.lineTotalPaise, couponDiscountPaise: l.couponDiscountPaise, offerName: l.offerName })),
+      lines: b.lines.map((l) => ({
+        menuItemId: l.menuItemId,
+        variantId: l.variantId,
+        variantLabel: l.variantLabel,
+        name: l.name,
+        qty: l.qty,
+        lineSubtotalPaise: l.lineSubtotalPaise,
+        lineTotalPaise: l.lineTotalPaise,
+        couponDiscountPaise: l.couponDiscountPaise,
+        offerName: l.offerName,
+      })),
     };
   }
 
@@ -246,6 +292,8 @@ export class OrdersService {
             items: {
               create: bill.lines.map((l) => ({
                 menuItemId: l.menuItemId,
+                variantId: l.variantId,
+                variantLabel: l.variantLabel,
                 name: l.name,
                 unitPricePaise: l.unitPricePaise,
                 qty: l.qty,

@@ -43,6 +43,15 @@ enum PaymentMethod {
   ONLINE
 }
 
+enum ServingUnit {
+  ML
+  L
+  GRAMS
+  KG
+  PCS
+  PLATE
+}
+
 enum Role {
   OWNER
   MANAGER
@@ -238,8 +247,25 @@ model MenuItem {
   offers      Offer[]
   orderItems  OrderItem[]
   branchItems BranchMenuItem[]
+  variants    MenuItemVariant[]
 
   @@index([categoryId, deletedAt])
+}
+
+model MenuItemVariant {
+  id         String      @id @default(cuid())
+  menuItemId String
+  menuItem   MenuItem    @relation(fields: [menuItemId], references: [id], onDelete: Cascade)
+  quantity   Float
+  unit       ServingUnit
+  label      String
+  pricePaise Int
+  sortOrder  Int         @default(0)
+  available  Boolean     @default(true)
+  createdAt  DateTime    @default(now())
+  updatedAt  DateTime    @updatedAt
+
+  @@index([menuItemId, sortOrder])
 }
 
 model Offer {
@@ -364,6 +390,8 @@ model OrderItem {
   order          Order    @relation(fields: [orderId], references: [id], onDelete: Cascade)
   menuItemId     String
   menuItem       MenuItem @relation(fields: [menuItemId], references: [id])
+  variantId      String?
+  variantLabel   String?
   /// Snapshot at order time.
   name           String
   unitPricePaise Int

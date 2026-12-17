@@ -11,6 +11,7 @@ import {
   ROLES,
   SALARY_BASES,
   SALARY_TYPES,
+  SERVING_UNITS,
 } from './enums';
 
 /** Request contracts. The API validates every body/query with these; the web reuses them for forms. */
@@ -62,6 +63,7 @@ export const verifyMyEmailOtpSchema = z.object({
 // ---------- Orders ----------
 export const orderItemInputSchema = z.object({
   menuItemId: id,
+  variantId: id.optional(),
   qty: z.number().int().min(1).max(50),
 });
 
@@ -128,6 +130,15 @@ export const categorySchema = z.object({
   active: z.boolean().default(true),
 });
 
+export const menuItemVariantSchema = z.object({
+  id: id.optional(),
+  quantity: z.coerce.number().positive('Size must be greater than 0').max(100_000),
+  unit: z.enum(SERVING_UNITS),
+  pricePaise: paise,
+  sortOrder: z.number().int().min(0).max(10_000).default(0),
+  available: z.boolean().default(true),
+});
+
 export const menuItemSchema = z.object({
   categoryId: id,
   branchId: id.nullable().optional(),
@@ -146,6 +157,7 @@ export const menuItemSchema = z.object({
     .nullable()
     .or(z.literal('')),
   sortOrder: z.number().int().min(0).max(10_000).default(0),
+  variants: z.array(menuItemVariantSchema).max(20).optional().default([]),
 });
 
 export const availabilitySchema = z.object({ available: z.boolean() });

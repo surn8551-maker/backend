@@ -12,6 +12,7 @@ import type {
   PayrollRunStatus,
   Role,
   SalaryType,
+  ServingUnit,
 } from './enums';
 import type { PayrollPolicy } from './payroll';
 
@@ -114,6 +115,18 @@ export interface Settings extends PublicSettings {
   billFooter: string;
 }
 
+export interface MenuItemVariantDto {
+  id: string;
+  quantity: number;
+  unit: ServingUnit;
+  label: string;
+  pricePaise: number;
+  sortOrder: number;
+  available: boolean;
+  /** Price after the best live offer for this variant. */
+  offerPricePaise?: number | null;
+}
+
 export interface MenuItemDto {
   id: string;
   categoryId: string;
@@ -130,6 +143,8 @@ export interface MenuItemDto {
   /** Price after the best live offer. */
   offerPricePaise?: number | null;
   offerName?: string | null;
+  /** Optional serving-size variants (empty/omitted = single-price item). */
+  variants?: MenuItemVariantDto[];
 }
 
 export interface CategoryDto {
@@ -183,6 +198,8 @@ export interface CustomerDto {
 export interface OrderLineDto {
   id: string;
   menuItemId: string;
+  variantId?: string | null;
+  variantLabel?: string | null;
   name: string;
   qty: number;
   unitPricePaise: number;
@@ -242,7 +259,7 @@ export interface QuoteDto {
   cgstPaise: number;
   sgstPaise: number;
   totalPaise: number;
-  lines: { menuItemId: string; name: string; qty: number; lineSubtotalPaise: number; lineTotalPaise: number; couponDiscountPaise: number; offerName: string | null }[];
+  lines: { menuItemId: string; variantId?: string | null; variantLabel?: string | null; name: string; qty: number; lineSubtotalPaise: number; lineTotalPaise: number; couponDiscountPaise: number; offerName: string | null }[];
 }
 
 export interface BillDto {

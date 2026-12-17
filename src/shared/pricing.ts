@@ -2,6 +2,8 @@ import type { BillType, OfferType } from './enums';
 
 export interface PricingItemInput {
   menuItemId: string;
+  variantId?: string | null;
+  variantLabel?: string | null;
   categoryId: string;
   name: string;
   unitPricePaise: number;
@@ -23,6 +25,8 @@ export interface OfferRule {
 
 export interface BillLine {
   menuItemId: string;
+  variantId: string | null;
+  variantLabel: string | null;
   name: string;
   qty: number;
   unitPricePaise: number;
@@ -141,6 +145,8 @@ export function computeBill(input: ComputeBillInput): BillTotals {
     const lineDiscount = dpu * it.qty;
     return {
       menuItemId: it.menuItemId,
+      variantId: it.variantId ?? null,
+      variantLabel: it.variantLabel ?? null,
       name: it.name,
       qty: it.qty,
       unitPricePaise: it.unitPricePaise,
