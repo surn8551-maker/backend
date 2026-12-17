@@ -197,7 +197,7 @@ export interface CustomerDto {
 
 export interface OrderLineDto {
   id: string;
-  menuItemId: string;
+  menuItemId: string | null;
   variantId?: string | null;
   variantLabel?: string | null;
   name: string;
@@ -463,7 +463,7 @@ export interface AnalyticsDto {
   /** Same-length period immediately before `from`, for deltas. */
   previous: AnalyticsTotals;
   series: { key: string; orders: number; salesPaise: number; itemsSold: number }[];
-  products: { menuItemId: string; name: string; category: string; qty: number; salesPaise: number; orders: number }[];
+  products: { menuItemId: string | null; name: string; category: string; qty: number; salesPaise: number; orders: number }[];
   categories: { name: string; qty: number; salesPaise: number }[];
   /** Orders per hour of day (IST), index 0–23. */
   byHour: number[];

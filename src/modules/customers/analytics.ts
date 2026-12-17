@@ -60,15 +60,15 @@ export class AnalyticsService {
       this.prisma.$queryRaw<{ k: string; items: bigint }[]>`
         SELECT to_char(${LOCAL_PAID_O}, ${fmt}) AS k, sum(oi.qty) AS items
         FROM "OrderItem" oi JOIN "Order" o ON o.id = oi."orderId" WHERE ${paid} GROUP BY k`,
-      this.prisma.$queryRaw<{ id: string; name: string; category: string; qty: bigint; sales: bigint; orders: bigint }[]>`
-        SELECT oi."menuItemId" AS id, mi.name AS name, c.name AS category,
+      this.prisma.$queryRaw<{ id: string | null; name: string; category: string; qty: bigint; sales: bigint; orders: bigint }[]>`
+        SELECT oi."menuItemId" AS id, COALESCE(mi.name, oi.name) AS name, COALESCE(c.name, 'Removed item') AS category,
                sum(oi.qty) AS qty, sum(oi."lineTotalPaise") AS sales, count(DISTINCT oi."orderId") AS orders
         FROM "OrderItem" oi
         JOIN "Order" o ON o.id = oi."orderId"
-        JOIN "MenuItem" mi ON mi.id = oi."menuItemId"
-        JOIN "Category" c ON c.id = mi."categoryId"
+        LEFT JOIN "MenuItem" mi ON mi.id = oi."menuItemId"
+        LEFT JOIN "Category" c ON c.id = mi."categoryId"
         WHERE ${paid}
-        GROUP BY oi."menuItemId", mi.name, c.name
+        GROUP BY oi."menuItemId", COALESCE(mi.name, oi.name), COALESCE(c.name, 'Removed item')
         ORDER BY qty DESC, sales DESC`,
       this.prisma.$queryRaw<{ h: number; orders: bigint }[]>`
         SELECT extract(hour FROM ${LOCAL_PAID})::int AS h, count(*) AS orders
@@ -95,7 +95,7 @@ export class AnalyticsService {
       c.salesPaise += p.salesPaise;
       catMap.set(p.category, c);
     }
-    const sold = new Set(productRows.map((p) => p.menuItemId));
+    const sold = new Set(productRows.map((p) => p.menuItemId).filter((id): id is string => id !== null));
     const byHour = Array.from({ length: 24 }, () => 0);
     for (const h of hours) byHour[h.h] = n(h.orders);
     const byWeekday = Array.from({ length: 7 }, () => 0);
